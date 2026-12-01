@@ -3,175 +3,366 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Điểm danh RFID</title>
+<title>Giám sát và quản lý học sinh · Edge AI</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314302b'/%3E%3Cpath d='M8 8v16M13 8v16M18 8v16M23 8v16M5 21L27 11' stroke='%23eef2ea' stroke-width='2.4' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;600&family=Source+Serif+4:wght@600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
-  :root { --bg:#f1f5f9; --card:#fff; --line:#e2e8f0; --txt:#0f172a; --dim:#64748b;
-          --pri:#2563eb; --ok:#16a34a; --okbg:#dcfce7; --warn:#b45309; --warnbg:#fef3c7;
-          --err:#dc2626; --errbg:#fee2e2; --gray:#e2e8f0; }
+  /* Ý tưởng thiết kế: lớp học thật. Bảng phấn xanh ở đầu trang, vở ô ly bên dưới,
+     bút đỏ của giáo viên cho cảnh báo, mực xanh cho thông tin, bút dạ quang vàng để nhấn. */
+  :root {
+    --board:#14302b; --board-2:#0e2420; --chalk:#eef2ea; --chalk-dim:rgba(238,242,234,.66); --chalk-yellow:#ecc65b;
+    --paper:#f3f6f6; --grid:rgba(60,120,170,.10); --margin:rgba(214,54,43,.28);
+    --ink:#14232d; --ink-2:#4d5f6b; --line:#cdd9df; --line-2:#e1e9ec;
+    --ok:#17794f; --ok-bg:#dff2e8; --bad:#c8302a; --bad-bg:#fde7e4;
+    --wait:#2457c5; --wait-bg:#e2eafb; --mark:#f6d84a; --mark-bg:#fbf0b0; --amber:#9a5a00; --amber-bg:#fbe9c4;
+    --f-ui:"Lexend","Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",sans-serif;
+    --f-title:"Source Serif 4",Georgia,"Times New Roman",serif;
+  }
   * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--txt); margin: 0; padding: 16px; }
-  .wrap { max-width: 980px; margin: 0 auto; }
-  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-  h1 { font-size: 1.45rem; margin: 0; }
-  h2 { font-size: 1.05rem; margin: 0 0 12px; }
-  .sub { color: var(--dim); font-size: .85rem; }
-  .classbox { display: flex; align-items: center; gap: 8px; }
-  .classbox input { width: 120px; font-weight: 600; text-align: center; }
-  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
-  @media (max-width: 640px) { .grid { grid-template-columns: repeat(2, 1fr); } }
-  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
-  .stat .n { font-size: 2rem; font-weight: 700; line-height: 1.1; }
-  .stat .l { color: var(--dim); font-size: .85rem; }
-  .stat.ok .n { color: var(--ok); } .stat.warn .n { color: var(--warn); } .stat.err .n { color: var(--err); }
-  .bar { height: 8px; background: var(--gray); border-radius: 99px; overflow: hidden; margin-top: 8px; }
-  .bar > i { display: block; height: 100%; background: var(--ok); width: 0; transition: width .3s; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
-  .last { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border-left: 5px solid var(--ok); }
-  .last.out { border-left-color: #f59e0b; } .last.none { border-left-color: var(--gray); }
-  .last .nm { font-size: 1.3rem; font-weight: 700; }
-  .row { display: flex; gap: 8px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
-  .row:first-child { border-top: 0; }
-  .grow { flex: 1; min-width: 130px; }
-  .uid { font-family: ui-monospace, Consolas, monospace; background: #f1f5f9; padding: 2px 8px; border-radius: 6px; font-size: .85rem; }
-  .time { color: var(--dim); font-size: .82rem; white-space: nowrap; }
-  .chip { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: .78rem; font-weight: 600; }
-  .chip.in { background: var(--okbg); color: var(--ok); }
-  .chip.out { background: var(--warnbg); color: var(--warn); }
-  .chip.absent { background: var(--gray); color: var(--dim); }
-  input[type=text], input[type=password], select { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: .95rem; min-width: 0; background: #fff; color: var(--txt); }
-  button { padding: 7px 12px; border: 0; border-radius: 8px; background: var(--pri); color: #fff; font-size: .85rem; cursor: pointer; }
-  button.sec { background: #e2e8f0; color: var(--txt); }
-  button.del { background: var(--errbg); color: var(--err); }
-  button.big { padding: 10px 16px; font-size: .92rem; }
-  .empty { color: var(--dim); font-size: .9rem; padding: 6px 0; }
-  .tools { display: flex; gap: 10px; flex-wrap: wrap; }
-  #err { color: var(--err); }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.55 var(--f-ui); -webkit-font-smoothing: antialiased; }
+  button, input, select { font-family: inherit; }
+  :focus-visible { outline: 2px solid var(--wait); outline-offset: 2px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .82rem; }
 
-  /* ===== Giám sát chỗ ngồi (camera) ===== */
-  .smhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-  .smhead h2 { margin: 0; }
-  .conn { font-size: .78rem; font-weight: 600; padding: 3px 11px; border-radius: 99px; background: var(--gray); color: var(--dim); }
-  .conn.ok { background: var(--okbg); color: var(--ok); } .conn.bad { background: var(--errbg); color: var(--err); }
-  .alerts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
-  .alert { border-radius: 10px; padding: 10px 12px; font-size: .92rem; font-weight: 600; background: var(--errbg); color: var(--err); border: 1px solid #fecaca; }
-  .alert.amber { background: var(--warnbg); color: var(--warn); border-color: #fcd34d; }
-  .sgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-  @media (max-width: 640px) { .sgrid { grid-template-columns: repeat(2, 1fr); } }
-  .dcol { border: 1px solid var(--line); border-radius: 12px; padding: 8px; background: #f8fafc; }
-  .dtitle { font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); text-align: center; margin-bottom: 6px; }
-  .dseats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .sc { border-radius: 10px; padding: 8px 5px; text-align: center; border: 1px solid var(--line); background: #fff; min-height: 70px; display: flex; flex-direction: column; justify-content: center; gap: 3px; color: var(--dim); }
-  .sc b { font-size: .85rem; color: var(--txt); }
-  .sc span { font-size: .7rem; line-height: 1.25; }
-  .sc.ok { background: var(--okbg); border-color: #86efac; color: #166534; }
-  .sc.bad { background: var(--errbg); border-color: #fca5a5; color: var(--err); }
-  .sc.bad b { color: var(--err); }
-  .sc.warn { background: var(--warnbg); border-color: #fcd34d; color: var(--warn); }
-  .sc.wait { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: .75rem; color: var(--dim); }
-  details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
-  summary { cursor: pointer; font-weight: 600; font-size: .92rem; }
-  .cfg { display: grid; gap: 8px; margin-top: 10px; }
-  .cfg label { font-size: .8rem; color: var(--dim); display: block; margin-bottom: 3px; }
-  .cfg input { width: 100%; }
-  #cfgMsg { font-size: .85rem; margin-top: 8px; }
-  #cfgMsg.ok { color: var(--ok); } #cfgMsg.bad { color: var(--err); }
+  /* ---------- Thanh trên cùng ---------- */
+  .top { border-bottom: 1px solid var(--line); background: var(--paper); }
+  .top .in { max-width: 1240px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: .95rem; }
+  .brand svg { width: 30px; height: 30px; flex: none; }
+  .grow { flex: 1; min-width: 0; }
+  .status { display: flex; gap: 18px; font-size: .8rem; color: var(--ink-2); flex-wrap: wrap; }
+  .status b { font-weight: 500; color: var(--ink); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #9aa9b2; margin-right: 7px; vertical-align: 1px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); } .dot.wait { background: var(--mark); box-shadow: 0 0 0 1px #c9a800 inset; }
+  .clock { text-align: right; line-height: 1.2; }
+  .clock b { display: block; font-size: 1.05rem; font-weight: 600; }
+  .clock span { font-size: .74rem; color: var(--ink-2); }
+  .classbox { display: flex; align-items: center; gap: 8px; font-size: .82rem; color: var(--ink-2); }
+  .classbox .inp { width: 110px; text-align: center; font-weight: 600; }
+
+  /* ---------- Bảng phấn (phần đầu trang) ---------- */
+  .board { max-width: 1240px; margin: 18px auto 0; padding: 0 20px; }
+  .board-in {
+    position: relative; overflow: hidden; color: var(--chalk); border-radius: 10px 10px 0 0;
+    padding: clamp(26px,4vw,46px) clamp(20px,4vw,52px) clamp(24px,3vw,34px);
+    background-color: var(--board);
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.08'/%3E%3C/svg%3E"),
+      radial-gradient(120% 100% at 15% 0%, #1b3f37 0%, var(--board) 55%, var(--board-2) 100%);
+  }
+  .board-in::after { content: ""; position: absolute; inset: 12px; border: 1px dashed rgba(238,242,234,.16); border-radius: 6px; pointer-events: none; }
+  .tray { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
+  .tray i { display: block; height: 12px; background: linear-gradient(#41524d, #2a3935); border-radius: 0 0 6px 6px; }
+  h1.title {
+    margin: 0; max-width: 27em; font: 700 clamp(1.15rem, 2.6vw, 2rem)/1.45 var(--f-title);
+    letter-spacing: .012em; text-wrap: balance; text-shadow: 0 0 1px rgba(238,242,234,.5);
+  }
+  .tallyrow { display: flex; align-items: flex-end; justify-content: space-between; gap: 28px 40px; flex-wrap: wrap; margin-top: clamp(22px,3vw,34px); position: relative; z-index: 1; }
+  .tally { flex: 1 1 360px; max-width: 640px; min-height: 60px; }
+  .tally svg { width: 100%; height: auto; display: block; }
+  .tally .t-in { stroke: var(--chalk); } .tally .t-out { stroke: var(--chalk-yellow); } .tally .t-ghost { stroke: rgba(238,242,234,.17); }
+  .tally-empty { margin: 0; color: var(--chalk-dim); font-size: .9rem; }
+  .counts { display: grid; grid-template-columns: repeat(2, minmax(110px, auto)); gap: 14px 34px; margin: 0; }
+  .counts div { min-width: 0; }
+  .counts dt { font-size: .8rem; color: var(--chalk-dim); }
+  .counts dd { margin: 0; font: 600 2.1rem/1.1 var(--f-ui); font-variant-numeric: tabular-nums; }
+  .counts .c-out dd { color: var(--chalk-yellow); } .counts .c-abs dd { color: var(--chalk-dim); }
+  .heroMeta { margin: 16px 0 0; font-size: .82rem; color: var(--chalk-dim); position: relative; z-index: 1; }
+
+  /* ---------- Vở ô ly (phần nội dung) ---------- */
+  .paper {
+    position: relative; margin-top: 0;
+    background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+  @media (min-width: 1320px) { .paper::before { content: ""; position: absolute; top: 0; bottom: 0; left: calc(50% - 632px); width: 2px; background: var(--margin); } }
+  .tabs { max-width: 1240px; margin: 0 auto; padding: 18px 20px 0; display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: none; }
+  .tab { border: 0; background: none; cursor: pointer; padding: 10px 14px; font: 500 .95rem var(--f-ui); color: var(--ink-2); white-space: nowrap; border-radius: 6px 6px 0 0; }
+  .tab:hover { color: var(--ink); }
+  .tab.on { color: var(--ink); font-weight: 600; }
+  .tab.on span { background: linear-gradient(transparent 56%, var(--mark) 56% 92%, transparent 92%); padding: 0 2px; }
+  .badge { display: none; margin-left: 6px; min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--bad); color: #fff; font-size: .7rem; font-weight: 600; line-height: 20px; text-align: center; font-style: normal; }
+  .badge.on { display: inline-block; } .badge.blue { background: var(--wait); }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 26px 20px 70px; }
+  .panel { display: none; } .panel.on { display: block; }
+
+  .h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 16px; padding-bottom: 8px; border-bottom: 2px solid var(--ink); }
+  .h h2 { margin: 0; font: 600 1.05rem var(--f-ui); }
+  .h small { color: var(--ink-2); font-size: .8rem; }
+  .sec { margin-bottom: 40px; }
+  .hint { color: var(--ink-2); font-size: .85rem; margin: 0 0 12px; max-width: 62ch; }
+  .empty { color: var(--ink-2); font-size: .9rem; padding: 8px 0; max-width: 62ch; }
+
+  /* ---------- Lớp học: sơ đồ chỗ ngồi + cột bên ---------- */
+  .live { display: grid; grid-template-columns: minmax(0,1fr) 320px; gap: 40px; align-items: start; }
+  @media (max-width: 980px) { .live { grid-template-columns: 1fr; gap: 28px; } }
+  .front { text-align: center; font-size: .74rem; letter-spacing: .04em; color: var(--chalk); background: var(--board); border-radius: 4px; padding: 6px; margin-bottom: 18px; }
+  .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 22px 20px; }
+  .dtitle { font-size: .78rem; color: var(--ink-2); margin-bottom: 14px; padding-bottom: 4px; border-bottom: 1px dashed var(--line); }
+  .seat { --c: var(--ink-2); position: relative; margin-bottom: 14px; padding: 12px 12px 10px 14px; min-height: 64px; border: 1.5px dashed var(--line); border-radius: 6px; background: rgba(255,255,255,.6); transition: background .25s, border-color .25s; }
+  .seat b { display: block; font-weight: 600; font-size: .92rem; line-height: 1.3; }
+  .seat span { display: block; margin-top: 2px; font-size: .76rem; color: var(--ink-2); line-height: 1.35; }
+  .seat .tg { position: absolute; top: -9px; left: 10px; padding: 1px 7px; border-radius: 3px; background: var(--c); color: #fff; font-size: .66rem; font-weight: 500; }
+  /* khung bốt góc giống ô nhận diện của camera AI, chỉ xuất hiện khi AI thấy có người ngồi */
+  .seat .br { position: absolute; inset: -2px; pointer-events: none; display: none;
+    background:
+      linear-gradient(var(--c),var(--c)) top left/16px 3px no-repeat, linear-gradient(var(--c),var(--c)) top left/3px 16px no-repeat,
+      linear-gradient(var(--c),var(--c)) top right/16px 3px no-repeat, linear-gradient(var(--c),var(--c)) top right/3px 16px no-repeat,
+      linear-gradient(var(--c),var(--c)) bottom left/16px 3px no-repeat, linear-gradient(var(--c),var(--c)) bottom left/3px 16px no-repeat,
+      linear-gradient(var(--c),var(--c)) bottom right/16px 3px no-repeat, linear-gradient(var(--c),var(--c)) bottom right/3px 16px no-repeat; }
+  .seat.seated { border-color: transparent; } .seat.seated .br { display: block; }
+  .seat.ok   { --c: var(--ok);   background: var(--ok-bg); }  .seat.ok:not(.seated)   { border: 1.5px solid var(--ok); }
+  .seat.bad  { --c: var(--bad);  background: var(--bad-bg); } .seat.bad b, .seat.bad span { color: #7d1a15; }
+  .seat.warn { --c: #a98a00;     background: var(--mark-bg); }
+  .seat.wait { --c: var(--wait); background: var(--wait-bg); border: 1.5px solid var(--wait); }
+  .seat.bad.seated .br { animation: attn 2.2s ease-in-out infinite; }
+  @keyframes attn { 50% { opacity: .35; } }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 8px; font-size: .78rem; color: var(--ink-2); }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -2px; border: 1.5px solid; }
+  .conn { font-size: .78rem; color: var(--ink-2); }
+
+  .nametag { border: 1.5px solid var(--ink); border-radius: 8px; overflow: hidden; background: #fff; margin-bottom: 30px; }
+  .nametag .strip { background: var(--ok); color: #fff; font-size: .76rem; font-weight: 500; padding: 6px 14px; }
+  .nametag.out .strip { background: var(--amber); } .nametag.none .strip { background: var(--ink-2); }
+  .nametag .body { padding: 14px 14px 14px; }
+  .nametag .nm { font: 700 1.5rem/1.25 var(--f-title); margin: 0 0 6px; }
+  .nametag .meta { font-size: .85rem; color: var(--ink-2); }
+
+  .al { margin: 0 0 8px; padding: 9px 12px; border-left: 4px solid var(--bad); border-radius: 0 6px 6px 0; background: var(--bad-bg); color: #6d1712; font-size: .86rem; font-weight: 500; }
+  .al.amber { border-color: #d6aa00; background: var(--mark-bg); color: #5c4a00; }
+  .al.ok { border-color: var(--ok); background: var(--ok-bg); color: #0f4d32; }
+  .feed { list-style: none; margin: 0; padding: 0; }
+  .feed li { display: grid; grid-template-columns: 48px 1fr auto; gap: 8px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: .88rem; }
+  .feed .t { color: var(--ink-2); font-size: .8rem; }
+
+  /* ---------- Sổ điểm danh ---------- */
+  .tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .tablewrap { overflow-x: auto; }
+  table.reg { width: 100%; border-collapse: collapse; min-width: 620px; background: rgba(255,255,255,.55); }
+  .reg th { text-align: left; font-weight: 500; font-size: .75rem; color: var(--ink-2); padding: 8px 10px; border-bottom: 2px solid var(--ink); white-space: nowrap; }
+  .reg td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  .reg tbody tr:hover td { background: rgba(255,255,255,.9); }
+  .reg td.act { text-align: right; white-space: nowrap; }
+  .st { display: inline-flex; align-items: center; gap: 7px; font-size: .85rem; font-weight: 500; white-space: nowrap; }
+  .st i { width: 9px; height: 9px; border-radius: 50%; background: #9aa9b2; }
+  .st.in { color: var(--ok); } .st.in i { background: var(--ok); }
+  .st.out { color: var(--amber); } .st.out i { background: #d98b00; }
+  .st.absent { color: var(--ink-2); }
+  .hist { list-style: none; margin: 0; padding: 0; }
+  .hist li { display: flex; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .hist .t { width: 48px; color: var(--ink-2); font-size: .82rem; }
+
+  /* ---------- Học sinh & thẻ ---------- */
+  .row { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .row .grow { min-width: 140px; }
+
+  /* ---------- Hệ thống ---------- */
+  .diagram { overflow-x: auto; }
+  .diagram svg { min-width: 640px; width: 100%; height: auto; display: block; }
+  .diagram .nd { fill: #fff; stroke: var(--ink); stroke-width: 1.5; }
+  .diagram .ed { fill: none; stroke: var(--ink-2); stroke-width: 1.5; }
+  .diagram .ed.dash { stroke-dasharray: 5 5; }
+  .diagram text { font-family: var(--f-ui); fill: var(--ink); }
+  .diagram .tt { font-size: 15px; font-weight: 600; } .diagram .ts { font-size: 11.5px; fill: var(--ink-2); } .diagram .tl { font-size: 11px; fill: var(--ink-2); }
+  .diagram .pd { fill: #9aa9b2; } .diagram .pd.ok { fill: var(--ok); } .diagram .pd.bad { fill: var(--bad); } .diagram .pd.wait { fill: var(--mark); stroke: #c9a800; }
+  .cfg { display: grid; gap: 12px; max-width: 560px; }
+  .cfg label { display: block; font-size: .8rem; color: var(--ink-2); margin-bottom: 4px; }
+  .cfg .inp { width: 100%; }
+  #cfgMsg { font-size: .86rem; min-height: 1.3em; } #cfgMsg.ok { color: var(--ok); } #cfgMsg.bad { color: var(--bad); }
+
+  /* ---------- Điều khiển dùng chung ---------- */
+  .inp { padding: 8px 10px; border: 1.5px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); font: 500 .9rem var(--f-ui); min-width: 0; }
+  .inp:focus-visible { border-color: var(--wait); }
+  .btn { padding: 8px 14px; border: 1.5px solid var(--ink); border-radius: 6px; background: var(--ink); color: #fff; font: 600 .82rem var(--f-ui); cursor: pointer; transition: transform .12s, background .12s; }
+  .btn:hover { transform: translateY(-1px); }
+  .btn.sec { background: #fff; color: var(--ink); } .btn.del { background: #fff; color: var(--bad); border-color: var(--bad); }
+  .btn.sm { padding: 5px 10px; font-size: .78rem; } .btn + .btn { margin-left: 6px; }
+  .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 8px; font-size: .88rem; transition: .25s; z-index: 50; max-width: 92vw; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); } .toast.bad { background: var(--bad); }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div>
-      <h1>Điểm danh RFID</h1>
-      <div class="sub">Kết nối: <span id="conn">đang kết nối...</span> <span id="err"></span></div>
-    </div>
-    <div class="classbox">
-      <label for="cls" class="sub">Lớp</label>
-      <input type="text" id="cls" list="clsList" placeholder="12A3">
-      <datalist id="clsList"></datalist>
-    </div>
-  </header>
 
-  <div class="grid">
-    <div class="stat"><div class="n" id="sTotal">0</div><div class="l">Sĩ số lớp</div></div>
-    <div class="stat ok"><div class="n" id="sIn">0</div><div class="l">Có mặt</div>
-      <div class="bar"><i id="bar"></i></div></div>
-    <div class="stat warn"><div class="n" id="sOut">0</div><div class="l">Đã ra về</div></div>
-    <div class="stat err"><div class="n" id="sAbs">0</div><div class="l">Chưa đến</div></div>
+<header class="top"><div class="in">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#14302b"/><path d="M8 8v16M13 8v16M18 8v16M23 8v16M5 21L27 11" stroke="#eef2ea" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
+    Giám sát học sinh
   </div>
-
-  <div class="card last none" id="lastCard">
-    <div class="grow">
-      <div class="sub">Học sinh quét gần nhất</div>
-      <div class="nm" id="lastName">Chưa có lượt quét hôm nay</div>
-    </div>
-    <div id="lastInfo"></div>
+  <div class="grow"></div>
+  <div class="status">
+    <span id="pillData"><i class="dot"></i>Dữ liệu <b>đang kết nối</b></span>
+    <span id="pillCam"><i class="dot"></i>Camera AI <b>chưa cài</b></span>
   </div>
+  <div class="clock"><b class="num" id="clock">--:--</b><span id="date"></span></div>
+  <div class="classbox">
+    <label for="cls">Lớp</label>
+    <input class="inp" type="text" id="cls" list="clsList" placeholder="12A3" autocomplete="off">
+    <datalist id="clsList"></datalist>
+  </div>
+</div></header>
 
-  <div class="card">
-    <div class="smhead">
-      <h2>Chỗ ngồi (camera + RFID)</h2>
-      <span class="conn" id="seatConn">Chưa cài API</span>
-    </div>
-    <div class="alerts" id="seatAlert"></div>
-    <div class="sgrid" id="seatGrid"></div>
-    <div class="legend">
-      <span>🟩 Đã điểm danh &amp; đã ngồi</span><span>🟥 Ngồi nhưng chưa quét thẻ</span>
-      <span>🟦 Đã quét thẻ, chưa ngồi</span><span>🟨 Ghế chưa gán học sinh</span><span>⬜ Trống / chưa đến</span>
-    </div>
+<section class="board"><div class="board-in">
+  <h1 class="title">THIẾT KẾ, CHẾ TẠO HỆ THỐNG GIÁM SÁT VÀ QUẢN LÝ HỌC SINH TRONG TRƯỜNG HỌC ỨNG DỤNG AI XỬ LÝ TẠI BIÊN</h1>
+  <div class="tallyrow">
+    <div class="tally" id="tally"><p class="tally-empty">Đang tải dữ liệu lớp…</p></div>
+    <dl class="counts">
+      <div><dt>Sĩ số</dt><dd id="sTotal">0</dd></div>
+      <div><dt>Có mặt</dt><dd id="sIn">0</dd></div>
+      <div class="c-out"><dt>Đã ra về</dt><dd id="sOut">0</dd></div>
+      <div class="c-abs"><dt>Chưa đến</dt><dd id="sAbs">0</dd></div>
+    </dl>
+  </div>
+  <p class="heroMeta" id="heroMeta"></p>
+</div></section>
+<div class="tray"><i></i></div>
 
-    <details id="cfgBox">
-      <summary>⚙ Cài đặt API camera</summary>
-      <div class="cfg">
+<main class="paper">
+  <nav class="tabs" role="tablist" aria-label="Các mục">
+    <button class="tab on" role="tab" data-tab="live" aria-selected="true"><span>Lớp học</span><i class="badge" id="badgeLive"></i></button>
+    <button class="tab" role="tab" data-tab="register" aria-selected="false"><span>Sổ điểm danh</span></button>
+    <button class="tab" role="tab" data-tab="people" aria-selected="false"><span>Học sinh và thẻ</span><i class="badge blue" id="badgePeople"></i></button>
+    <button class="tab" role="tab" data-tab="system" aria-selected="false"><span>Hệ thống</span></button>
+  </nav>
+
+  <div class="wrap">
+
+    <!-- ===== LỚP HỌC ===== -->
+    <section class="panel on" id="tab-live" role="tabpanel">
+      <div class="live">
         <div>
-          <label for="apiUrl">Địa chỉ API (link Cloudflare của app.py)</label>
-          <input type="text" id="apiUrl" placeholder="https://ten-cua-ban.trycloudflare.com" autocomplete="off">
+          <div class="h"><h2>Sơ đồ chỗ ngồi</h2><span class="conn" id="seatConn">Chưa cài camera AI</span></div>
+          <div class="front">Bảng và bục giảng</div>
+          <div class="sgrid" id="seatGrid"></div>
+          <div class="legend">
+            <span><i style="background:var(--ok-bg);border-color:var(--ok)"></i>Đã điểm danh và đã ngồi</span>
+            <span><i style="background:var(--bad-bg);border-color:var(--bad)"></i>Ngồi nhưng chưa quét thẻ</span>
+            <span><i style="background:var(--wait-bg);border-color:var(--wait)"></i>Đã quét thẻ, chưa ngồi</span>
+            <span><i style="background:var(--mark-bg);border-color:#a98a00"></i>Ghế chưa gán học sinh</span>
+            <span><i style="background:#fff;border-color:var(--line);border-style:dashed"></i>Trống hoặc chưa đến</span>
+          </div>
+          <p class="conn" id="seatStats" style="margin-top:12px"></p>
         </div>
-        <div>
-          <label for="apiKey">Khoá API (đúng với SEAT_API_KEY trong app.py; bỏ trống nếu không đặt)</label>
-          <input type="password" id="apiKey" placeholder="••••••" autocomplete="off">
-        </div>
-        <div class="tools">
-          <button id="btnSaveApi">Lưu vào Supabase</button>
-          <button class="sec" id="btnTestApi">Thử kết nối</button>
-        </div>
-        <div id="cfgMsg"></div>
+
+        <aside>
+          <div class="h"><h2>Quét thẻ gần nhất</h2></div>
+          <div class="nametag none" id="lastCard">
+            <div class="strip" id="lastStrip">Chưa có lượt quét hôm nay</div>
+            <div class="body">
+              <p class="nm" id="lastName">Chờ học sinh đầu tiên</p>
+              <div class="meta" id="lastMeta">Đặt thẻ lên đầu đọc RC522 để điểm danh.</div>
+            </div>
+          </div>
+
+          <div class="h"><h2>Cần chú ý</h2></div>
+          <div id="seatAlert" style="margin-bottom:30px"></div>
+
+          <div class="h"><h2>Vừa quét</h2></div>
+          <ul class="feed" id="feed"></ul>
+        </aside>
       </div>
-    </details>
+    </section>
 
-    <details id="asgBox">
-      <summary>🔗 Gán ghế ↔ học sinh</summary>
-      <div class="sub" style="margin:8px 0">Mỗi ghế trên camera ứng với một học sinh (theo lớp đang chọn ở góc trên). Lưu tự động khi chọn.</div>
-      <div class="tools" style="margin-bottom:6px"><button class="sec" id="btnAuto">Tự ghép theo tên</button></div>
-      <div id="assign"></div>
-    </details>
-  </div>
+    <!-- ===== SỔ ĐIỂM DANH ===== -->
+    <section class="panel" id="tab-register" role="tabpanel">
+      <div class="sec">
+        <div class="h"><h2>Điểm danh hôm nay</h2><small>Lượt quét đầu tiên trong ngày là vào, lượt kế tiếp là ra.</small></div>
+        <div class="tools">
+          <input class="inp" type="text" id="q" placeholder="Tìm học sinh theo tên" aria-label="Tìm học sinh theo tên" style="width:260px">
+        </div>
+        <div class="tablewrap">
+          <table class="reg">
+            <thead><tr><th>STT</th><th>Họ và tên</th><th>Mã thẻ</th><th>Vào</th><th>Ra</th><th>Trạng thái</th><th></th></tr></thead>
+            <tbody id="attendBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="h"><h2>Lịch sử quét hôm nay</h2><small>Hiển thị 40 lượt gần nhất của lớp</small></div>
+        <ul class="hist" id="history"></ul>
+      </div>
+    </section>
 
-  <div class="card">
-    <h2>Điểm danh hôm nay</h2>
-    <div id="attend"></div>
-  </div>
+    <!-- ===== HỌC SINH VÀ THẺ ===== -->
+    <section class="panel" id="tab-people" role="tabpanel">
+      <div class="sec">
+        <div class="h"><h2>Thẻ mới chờ gán tên</h2><small>Quét một thẻ chưa đăng ký bằng ESP32 để thấy ở đây.</small></div>
+        <div id="pending"></div>
+      </div>
+      <div class="sec">
+        <div class="h"><h2>Học sinh của lớp</h2></div>
+        <div class="tablewrap">
+          <table class="reg">
+            <thead><tr><th>STT</th><th>Họ và tên</th><th>Mã thẻ</th><th>Lớp</th><th></th></tr></thead>
+            <tbody id="studentBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="h"><h2>Gán ghế cho học sinh</h2><small>Mỗi ghế trên camera ứng với một học sinh của lớp đang chọn. Lưu ngay khi chọn.</small></div>
+        <div class="tools"><button class="btn sec" id="btnAuto">Tự ghép theo tên</button></div>
+        <div id="assign"></div>
+      </div>
+    </section>
 
-  <div class="card">
-    <h2>Thẻ mới chưa gán tên</h2>
-    <div id="pending"></div>
-  </div>
+    <!-- ===== HỆ THỐNG ===== -->
+    <section class="panel" id="tab-system" role="tabpanel">
+      <div class="sec">
+        <div class="h"><h2>Dữ liệu đi qua những đâu</h2><small>Camera AI xử lý ngay tại máy ở lớp, chỉ gửi kết quả chỗ ngồi.</small></div>
+        <div class="diagram">
+          <svg viewBox="0 0 760 250" role="img" aria-label="Sơ đồ hệ thống: ESP32 và Supabase trao đổi hai chiều, Supabase gửi dữ liệu cho bảng điều khiển, camera AI gửi kết quả chỗ ngồi trực tiếp cho bảng điều khiển qua Cloudflare.">
+            <defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4d5f6b"/></marker></defs>
+            <rect class="nd" x="10" y="14" width="210" height="84" rx="8"/><circle class="pd" id="dEsp" cx="30" cy="36" r="5"/>
+            <text class="tt" x="44" y="41">ESP32 và RC522</text><text class="ts" x="26" y="64">Đọc thẻ RFID, hiện kết quả</text><text class="ts" x="26" y="82" id="tEsp">Chờ quét thẻ</text>
 
-  <div class="card">
-    <h2>Lịch sử quét hôm nay</h2>
-    <div id="history"></div>
-  </div>
+            <rect class="nd" x="10" y="146" width="210" height="84" rx="8"/><circle class="pd" id="dCam" cx="30" cy="168" r="5"/>
+            <text class="tt" x="44" y="173">Camera và YOLO26</text><text class="ts" x="26" y="196">AI nhận diện chỗ ngồi tại biên</text><text class="ts" x="26" y="214" id="tCam">Chưa cài API</text>
 
-  <div class="card">
-    <h2>Công cụ test</h2>
-    <div class="sub" style="margin-bottom:10px">Xóa lượt quét để thử lại từ đầu. Màn hình ESP32 cập nhật sĩ số sau tối đa 60 giây hoặc ở lần quét kế tiếp.</div>
-    <div class="tools">
-      <button class="sec big" id="btnToday">Xóa lượt quét hôm nay (lớp này)</button>
-      <button class="del big" id="btnAll">Xóa toàn bộ lịch sử quét</button>
-    </div>
+            <rect class="nd" x="278" y="80" width="210" height="84" rx="8"/><circle class="pd" id="dDb" cx="298" cy="102" r="5"/>
+            <text class="tt" x="312" y="107">Supabase</text><text class="ts" x="294" y="130">Lưu thẻ, học sinh, lượt quét</text><text class="ts" x="294" y="148" id="tDb">Đang kết nối</text>
+
+            <rect class="nd" x="546" y="80" width="204" height="84" rx="8"/><circle class="pd ok" id="dWeb" cx="566" cy="102" r="5"/>
+            <text class="tt" x="580" y="107">Bảng điều khiển</text><text class="ts" x="562" y="130">Trang web này</text><text class="ts" x="562" y="148">Đang hiển thị</text>
+
+            <path class="ed" d="M220 56 H249 V122 H278" marker-start="url(#ar)" marker-end="url(#ar)"/>
+            <path class="ed" d="M488 122 H546" marker-end="url(#ar)"/>
+            <path class="ed dash" d="M220 190 H648 V164" marker-end="url(#ar)"/>
+            <text class="tl" x="340" y="184">Kết quả chỗ ngồi, qua đường hầm Cloudflare</text>
+            <text class="tl" x="236" y="48" text-anchor="end" display="none"></text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="h"><h2>Kết nối camera AI</h2></div>
+        <p class="hint">Dán địa chỉ Cloudflare mà <span class="mono">app.py</span> đang chạy. Địa chỉ được lưu trong Supabase nên mở trên máy nào cũng dùng được.</p>
+        <div class="cfg">
+          <div><label for="apiUrl">Địa chỉ API</label><input class="inp" type="text" id="apiUrl" placeholder="https://ten-cua-ban.trycloudflare.com" autocomplete="off"></div>
+          <div><label for="apiKey">Khoá API (đúng với SEAT_API_KEY trong app.py, bỏ trống nếu không đặt)</label><input class="inp" type="password" id="apiKey" placeholder="Khoá API" autocomplete="off"></div>
+          <div><button class="btn" id="btnSaveApi">Lưu vào Supabase</button><button class="btn sec" id="btnTestApi">Thử kết nối</button></div>
+          <div id="cfgMsg" role="status"></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="h"><h2>Công cụ thử nghiệm</h2></div>
+        <p class="hint">Xóa lượt quét để thử lại từ đầu. Màn hình ESP32 cập nhật sĩ số sau khoảng 5 giây.</p>
+        <div class="tools">
+          <button class="btn sec" id="btnToday">Xóa lượt quét hôm nay của lớp này</button>
+          <button class="btn del" id="btnAll">Xóa toàn bộ lịch sử quét</button>
+        </div>
+      </div>
+    </section>
+
   </div>
-</div>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 // ===== CẤU HÌNH =====
@@ -182,7 +373,13 @@ const SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJ
 const sb = supabase.createClient(SB_URL, SB_KEY);
 const TZ = "Asia/Ho_Chi_Minh";
 let students = [], todayScans = [], recentScans = [];
+let rtOk = false;
+let seatCfg = { url: "", key: "" };      // lưu trong Supabase (bảng app_settings)
+let assigns = new Map();                 // seat_id -> uid  (bảng seat_assignments)
+let seatData = null, seatErr = "", seatFails = 0, seatBusy = false, asgSig = "";
+let lastStatus = new Map(), lastByUid = new Map();
 
+// ---------- Tiện ích ----------
 const $ = id => document.getElementById(id);
 const hm = t => new Date(t).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", timeZone: TZ });
 const dayStartISO = () => {
@@ -192,24 +389,56 @@ const dayStartISO = () => {
 const toAscii = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").trim();
 const getCls = () => ($("cls").value || "").trim() || "12A3";
 
-// Tạo phần tử DOM an toàn (không dùng innerHTML để tránh chèn mã từ tên)
+// Tạo phần tử DOM an toàn (không dùng innerHTML với dữ liệu từ người dùng)
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   Object.assign(e, props);
   kids.forEach(k => e.append(k));
   return e;
 }
-const chip = (text, cls) => el("span", { className: "chip " + cls, textContent: text });
-const btn = (text, cls, fn) => { const b = el("button", { textContent: text, className: cls }); b.onclick = fn; return b; };
-const showError = m => { $("err").textContent = m ? " — Lỗi: " + m : ""; };
-async function run(p) { const { error } = await p; if (error) { showError(error.message); return false; } showError(""); await load(); return true; }
+const td = (...k) => el("td", {}, ...k);
+const btn = (text, cls, fn) => { const b = el("button", { textContent: text, className: "btn " + cls }); b.onclick = fn; return b; };
 
-// ----- Ghi / xóa dữ liệu -----
+let toastT;
+function toast(msg, type) {
+  const t = $("toast"); t.textContent = msg; t.className = "toast show " + (type || "");
+  clearTimeout(toastT); toastT = setTimeout(() => { t.className = "toast"; }, 4200);
+}
+const showError = m => { if (m) toast("Lỗi: " + m, "bad"); };
+async function run(p, okMsg) {
+  const { error } = await p;
+  if (error) { showError(error.message); return false; }
+  if (okMsg) toast(okMsg);
+  await load();
+  return true;
+}
+function setPill(id, cls, text) {
+  const p = $(id); p.querySelector(".dot").className = "dot " + cls; p.querySelector("b").textContent = text;
+}
+
+// ---------- Đồng hồ ----------
+function tick() {
+  const d = new Date();
+  $("clock").textContent = d.toLocaleTimeString("vi-VN", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+  $("date").textContent = d.toLocaleDateString("vi-VN", { timeZone: TZ, weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" });
+}
+tick(); setInterval(tick, 1000);
+
+// ---------- Chuyển mục ----------
+function openTab(id) {
+  document.querySelectorAll(".tab").forEach(t => { const on = t.dataset.tab === id; t.classList.toggle("on", on); t.setAttribute("aria-selected", on); });
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("on", p.id === "tab-" + id));
+  try { history.replaceState(null, "", "#" + id); } catch (e) {}
+}
+document.querySelectorAll(".tab").forEach(t => { t.onclick = () => openTab(t.dataset.tab); });
+{ const h = (location.hash || "").slice(1); if (["live", "register", "people", "system"].includes(h)) openTab(h); }
+
+// ---------- Ghi / xóa dữ liệu ----------
 function saveStudent(uid, name, cls) {
   name = name.normalize("NFC").trim(); cls = cls.trim();
   if (!name) return alert("Hãy nhập tên học sinh");
   if (!cls) return alert("Hãy nhập tên lớp");
-  return run(sb.from("students").upsert({ uid, name, name_ascii: toAscii(name), class_name: cls }));
+  return run(sb.from("students").upsert({ uid, name, name_ascii: toAscii(name), class_name: cls }), "Đã lưu học sinh");
 }
 function editStudent(s) {
   const n = prompt("Tên học sinh:", s.name); if (n === null) return;
@@ -217,27 +446,56 @@ function editStudent(s) {
   saveStudent(s.uid, n, c);
 }
 function removeStudent(s) {
-  if (confirm(`Gỡ thẻ ${s.uid} khỏi "${s.name}"?`)) run(sb.from("students").delete().eq("uid", s.uid));
+  if (confirm(`Gỡ thẻ ${s.uid} khỏi "${s.name}"?`)) run(sb.from("students").delete().eq("uid", s.uid), "Đã gỡ thẻ");
 }
-function delScan(id) { run(sb.from("scans").delete().eq("id", id)); }
+function delScan(id) { run(sb.from("scans").delete().eq("id", id), "Đã xóa lượt quét"); }
 function resetStudentToday(s) {
   if (confirm(`Xóa các lượt quét hôm nay của "${s.name}"?`))
-    run(sb.from("scans").delete().eq("uid", s.uid).gte("created_at", dayStartISO()));
+    run(sb.from("scans").delete().eq("uid", s.uid).gte("created_at", dayStartISO()), "Đã đặt lại hôm nay");
 }
 $("btnToday").onclick = () => {
   const uids = students.filter(s => s.class_name === getCls()).map(s => s.uid);
   if (!uids.length) return alert("Lớp này chưa có học sinh nào.");
   if (confirm(`Xóa MỌI lượt quét hôm nay của lớp ${getCls()}?`))
-    run(sb.from("scans").delete().in("uid", uids).gte("created_at", dayStartISO()));
+    run(sb.from("scans").delete().in("uid", uids).gte("created_at", dayStartISO()), "Đã xóa lượt quét hôm nay");
 };
 $("btnAll").onclick = () => {
-  if (confirm("Xóa TOÀN BỘ lịch sử quét (mọi ngày, mọi lớp)? Không thể hoàn tác.")) run(sb.from("scans").delete().gt("id", 0));
+  if (confirm("Xóa TOÀN BỘ lịch sử quét (mọi ngày, mọi lớp)? Không thể hoàn tác.")) run(sb.from("scans").delete().gt("id", 0), "Đã xóa toàn bộ lịch sử quét");
 };
-$("cls").onchange = () => { try { localStorage.setItem("cls", getCls()); } catch (e) {} render(); renderAssign(true); };
+$("cls").onchange = () => { try { localStorage.setItem("cls", getCls()); } catch (e) {} asgSig = ""; render(); };
+$("q").oninput = () => render();
 
-// ----- Hiển thị -----
+// ---------- Vạch đếm phấn: mỗi học sinh một nét, đủ 5 nét thì gạch chéo ----------
+function tallySVG(nIn, nOut, nAbs) {
+  const total = nIn + nOut + nAbs;
+  if (!total) return '<p class="tally-empty">Lớp chưa có học sinh. Quét thẻ, rồi gán tên ở mục “Học sinh và thẻ”.</p>';
+  const perRow = 8, groups = Math.ceil(total / 5);
+  const cols = Math.min(groups, perRow), rows = Math.ceil(groups / perRow);
+  const GW = 76, GH = 70, W = cols * GW, H = rows * GH;
+  const rnd = (i, k) => { const x = Math.sin(i * 12.9898 + k * 78.233) * 43758.5453; return (x - Math.floor(x)) - 0.5; };
+  const f = n => n.toFixed(1);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${nIn} học sinh có mặt, ${nOut} đã ra về, ${nAbs} chưa đến">` +
+    '<defs><filter id="chalk" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" seed="3" result="t"/>' +
+    '<feDisplacementMap in="SourceGraphic" in2="t" scale="2.6"/></filter></defs>' +
+    '<g filter="url(#chalk)" stroke-linecap="round" stroke-width="4.4" fill="none">';
+  for (let i = 0; i < total; i++) {
+    const g = Math.floor(i / 5), j = i % 5, col = g % perRow, row = Math.floor(g / perRow);
+    const ox = col * GW + 10, oy = row * GH + 8;
+    const c = i < nIn ? "t-in" : i < nIn + nOut ? "t-out" : "t-ghost";
+    if (j < 4) {
+      const x = ox + j * 14 + rnd(i, 1) * 2;
+      s += `<line class="${c}" x1="${f(x)}" y1="${f(oy + 4 + rnd(i, 2) * 3)}" x2="${f(x + rnd(i, 4) * 2)}" y2="${f(oy + 52 + rnd(i, 3) * 3)}"/>`;
+    } else {
+      s += `<line class="${c}" x1="${f(ox - 5)}" y1="${f(oy + 44 + rnd(i, 5) * 3)}" x2="${f(ox + 57)}" y2="${f(oy + 10 + rnd(i, 6) * 3)}"/>`;
+    }
+  }
+  return s + "</g></svg>";
+}
+
+// ---------- Hiển thị ----------
 function render() {
   const cls = getCls();
+  const q = toAscii($("q").value || "").toLowerCase();
   const inClass = students.filter(s => s.class_name === cls);
   const byUid = new Map(students.map(s => [s.uid, s]));
 
@@ -251,75 +509,109 @@ function render() {
     status.set(s.uid, st);
   });
 
-  // Thống kê
+  // Thống kê + vạch đếm phấn
   const total = inClass.length;
   const nIn = inClass.filter(s => status.get(s.uid)?.dir === "in").length;
   const nOut = inClass.filter(s => status.get(s.uid)?.dir === "out").length;
+  const nAbs = total - nIn - nOut;
   $("sTotal").textContent = total; $("sIn").textContent = nIn;
-  $("sOut").textContent = nOut;   $("sAbs").textContent = total - nIn - nOut;
-  $("bar").style.width = total ? (nIn * 100 / total) + "%" : "0";
+  $("sOut").textContent = nOut;    $("sAbs").textContent = nAbs;
+  $("tally").innerHTML = tallySVG(nIn, nOut, nAbs);
+  $("heroMeta").textContent = `Lớp ${cls}, ` + new Date().toLocaleDateString("vi-VN", { timeZone: TZ, weekday: "long", day: "2-digit", month: "2-digit" });
 
   // Danh sách lớp gợi ý
   const dl = $("clsList"); dl.replaceChildren();
   [...new Set(students.map(s => s.class_name))].forEach(c => dl.append(el("option", { value: c })));
 
-  // Quét gần nhất
+  // Quét gần nhất + danh sách vừa quét
   const classScans = todayScans.filter(s => s.direction && byUid.get(s.uid)?.class_name === cls);
   const last = classScans[classScans.length - 1];
-  const lc = $("lastCard"), li = $("lastInfo"); li.replaceChildren();
+  const tag = $("lastCard");
   if (last) {
-    lc.className = "card last " + (last.direction === "in" ? "" : "out");
+    const isIn = last.direction === "in";
+    tag.className = "nametag " + (isIn ? "" : "out");
+    $("lastStrip").textContent = (isIn ? "Đã vào lớp lúc " : "Đã ra về lúc ") + hm(last.created_at);
     $("lastName").textContent = byUid.get(last.uid).name;
-    li.append(chip(last.direction === "in" ? "VÀO" : "RA", last.direction), " ", el("span", { className: "time", textContent: hm(last.created_at) }));
-  } else { lc.className = "card last none"; $("lastName").textContent = "Chưa có lượt quét hôm nay"; }
+    $("lastMeta").textContent = `Lớp ${byUid.get(last.uid).class_name}, mã thẻ ${last.uid}`;
+  } else {
+    tag.className = "nametag none";
+    $("lastStrip").textContent = "Chưa có lượt quét hôm nay";
+    $("lastName").textContent = "Chờ học sinh đầu tiên";
+    $("lastMeta").textContent = "Đặt thẻ lên đầu đọc RC522 để điểm danh.";
+  }
+  const feed = $("feed"); feed.replaceChildren();
+  classScans.slice().reverse().slice(0, 6).forEach(s => {
+    const isIn = s.direction === "in";
+    feed.append(el("li", {},
+      el("span", { className: "t num", textContent: hm(s.created_at) }),
+      el("span", { textContent: byUid.get(s.uid).name }),
+      el("span", { className: "st " + (isIn ? "in" : "out") }, el("i"), isIn ? "Vào" : "Ra")));
+  });
+  if (!classScans.length) feed.append(el("li", {}, el("span", { className: "empty", textContent: "Chưa có lượt quét nào." })));
 
-  // Bảng điểm danh
-  const at = $("attend"); at.replaceChildren();
-  inClass.forEach(s => {
+  // Sổ điểm danh
+  const ab = $("attendBody"); ab.replaceChildren();
+  const shown = inClass.filter(s => !q || toAscii(s.name).toLowerCase().includes(q));
+  shown.forEach((s, i) => {
     const st = status.get(s.uid);
     const state = !st ? "absent" : st.dir === "in" ? "in" : "out";
-    at.append(el("div", { className: "row" },
-      el("span", { className: "grow", textContent: s.name }),
-      el("span", { className: "uid", textContent: s.uid }),
-      chip(state === "absent" ? "Chưa đến" : state === "in" ? "Có mặt" : "Đã về", state),
-      el("span", { className: "time", textContent: "Vào: " + (st?.inT ? hm(st.inT) : "--") + "  Ra: " + (st?.outT ? hm(st.outT) : "--") }),
-      btn("Reset hôm nay", "sec", () => resetStudentToday(s)),
-      btn("Sửa", "sec", () => editStudent(s)),
-      btn("Gỡ thẻ", "del", () => removeStudent(s))));
+    ab.append(el("tr", {},
+      td(el("span", { className: "num", textContent: i + 1 })),
+      td(el("b", { textContent: s.name, style: "font-weight:500" })),
+      td(el("span", { className: "mono", textContent: s.uid })),
+      td(el("span", { className: "num", textContent: st?.inT ? hm(st.inT) : "--" })),
+      td(el("span", { className: "num", textContent: st?.outT ? hm(st.outT) : "--" })),
+      td(el("span", { className: "st " + state }, el("i"), state === "absent" ? "Chưa đến" : state === "in" ? "Có mặt" : "Đã ra về")),
+      el("td", { className: "act" }, btn("Đặt lại hôm nay", "sec sm", () => resetStudentToday(s)))));
   });
-  if (!inClass.length) at.append(el("div", { className: "empty", textContent: `Lớp ${cls} chưa có học sinh. Quét thẻ rồi gán tên ở mục bên dưới.` }));
+  if (!shown.length) ab.append(el("tr", {}, el("td", { colSpan: 7, className: "empty", textContent: inClass.length ? "Không có học sinh nào khớp với tên đã tìm." : `Lớp ${cls} chưa có học sinh. Quét thẻ rồi gán tên ở mục “Học sinh và thẻ”.` })));
 
-  // Thẻ mới chưa gán
+  // Lịch sử hôm nay
+  const hi = $("history"); hi.replaceChildren();
+  classScans.slice().reverse().slice(0, 40).forEach(s => {
+    const isIn = s.direction === "in";
+    hi.append(el("li", {},
+      el("span", { className: "t num", textContent: hm(s.created_at) }),
+      el("span", { className: "grow", textContent: byUid.get(s.uid).name }),
+      el("span", { className: "st " + (isIn ? "in" : "out") }, el("i"), isIn ? "Vào" : "Ra"),
+      btn("Xóa", "del sm", () => delScan(s.id))));
+  });
+  if (!classScans.length) hi.append(el("li", {}, el("span", { className: "empty", textContent: "Chưa có lượt quét nào hôm nay." })));
+
+  // Danh sách học sinh của lớp
+  const sb2 = $("studentBody"); sb2.replaceChildren();
+  inClass.forEach((s, i) => {
+    sb2.append(el("tr", {},
+      td(el("span", { className: "num", textContent: i + 1 })),
+      td(s.name), td(el("span", { className: "mono", textContent: s.uid })), td(s.class_name),
+      el("td", { className: "act" }, btn("Sửa", "sec sm", () => editStudent(s)), btn("Gỡ thẻ", "del sm", () => removeStudent(s)))));
+  });
+  if (!inClass.length) sb2.append(el("tr", {}, el("td", { colSpan: 5, className: "empty", textContent: `Lớp ${cls} chưa có học sinh.` })));
+
+  // Thẻ mới chưa gán tên
   const pe = $("pending"); pe.replaceChildren();
   const seen = new Set();
   recentScans.forEach(s => {
     if (byUid.has(s.uid) || seen.has(s.uid)) return;
     seen.add(s.uid);
-    const name = el("input", { type: "text", placeholder: "Họ và tên" });
-    const cInp = el("input", { type: "text", value: cls, style: "width:80px" });
+    const name = el("input", { type: "text", className: "inp", placeholder: "Họ và tên", style: "width:100%" });
+    name.setAttribute("aria-label", "Họ và tên của thẻ " + s.uid);
+    const cInp = el("input", { type: "text", className: "inp", value: cls, style: "width:90px" });
+    cInp.setAttribute("aria-label", "Lớp");
     const save = btn("Lưu", "", () => saveStudent(s.uid, name.value, cInp.value));
     name.onkeydown = e => { if (e.key === "Enter") save.click(); };
     pe.append(el("div", { className: "row" },
-      el("span", { className: "uid", textContent: s.uid }),
-      el("span", { className: "time", textContent: hm(s.created_at) }),
+      el("span", { className: "mono", textContent: s.uid }),
+      el("span", { className: "num", textContent: hm(s.created_at), style: "color:var(--ink-2);font-size:.8rem" }),
       el("span", { className: "grow" }, name), cInp, save,
-      btn("Xóa", "del", () => run(sb.from("scans").delete().eq("uid", s.uid)))));
+      btn("Xóa thẻ này", "del sm", () => run(sb.from("scans").delete().eq("uid", s.uid), "Đã xóa thẻ"))));
   });
-  if (!seen.size) pe.append(el("div", { className: "empty", textContent: "Không có thẻ mới. Quét một thẻ chưa đăng ký bằng ESP32 để thấy ở đây." }));
-
-  // Lịch sử hôm nay
-  const hi = $("history"); hi.replaceChildren();
-  classScans.slice().reverse().slice(0, 40).forEach(s => {
-    hi.append(el("div", { className: "row" },
-      el("span", { className: "grow", textContent: byUid.get(s.uid).name }),
-      chip(s.direction === "in" ? "VÀO" : "RA", s.direction),
-      el("span", { className: "time", textContent: hm(s.created_at) }),
-      btn("Xóa", "del", () => delScan(s.id))));
-  });
-  if (!classScans.length) hi.append(el("div", { className: "empty", textContent: "Chưa có lượt quét nào hôm nay." }));
+  if (!seen.size) pe.append(el("div", { className: "empty", textContent: "Không có thẻ nào đang chờ." }));
+  const bp = $("badgePeople"); bp.textContent = seen.size; bp.classList.toggle("on", seen.size > 0);
 
   // Chỗ ngồi dùng lại trạng thái điểm danh vừa tính
   lastStatus = status; lastByUid = byUid;
+  renderSystem();
   renderSeatMap();
   renderAssign();
 }
@@ -332,21 +624,37 @@ async function load() {
   ]);
   const e = a.error || b.error || c.error;
   if (e) { showError(e.message); return; }
-  showError("");
   students = a.data; todayScans = b.data; recentScans = c.data;
   render();
 }
 
-// =====================================================================
-// CHỖ NGỒI: camera (app.py + YOLO26) × điểm danh RFID
-//   Ghế có người ngồi + học sinh của ghế đã quét VÀO  → OK
-//   Ghế có người ngồi + học sinh của ghế CHƯA quét    → "Chưa điểm danh RFID — cần điểm danh"
-// =====================================================================
-let seatCfg = { url: "", key: "" };      // lưu trong Supabase (bảng app_settings)
-let assigns = new Map();                 // seat_id -> uid  (bảng seat_assignments)
-let seatData = null, seatErr = "", seatFails = 0, seatBusy = false, asgSig = "";
-let lastStatus = new Map(), lastByUid = new Map();
+// Cập nhật chấm trạng thái trên thanh trên cùng và sơ đồ hệ thống
+function setDot(id, cls) { $(id).setAttribute("class", "pd " + cls); }
+function renderSystem() {
+  setPill("pillData", rtOk ? "ok" : "wait", rtOk ? "realtime" : "đang kết nối");
+  setDot("dDb", rtOk ? "ok" : "wait");
+  $("tDb").textContent = rtOk ? "Realtime đang hoạt động" : "Đang kết nối";
 
+  const lastAny = recentScans[0];
+  setDot("dEsp", lastAny ? "ok" : "");
+  $("tEsp").textContent = lastAny ? "Quét gần nhất lúc " + hm(lastAny.created_at) : "Chờ quét thẻ";
+
+  let camCls = "", camTxt = "Chưa cài API", pill = "chưa cài", pillCls = "";
+  if (seatCfg.url) {
+    if (seatData && seatData.model_ready) { camCls = "ok"; camTxt = "YOLO26 đang chạy"; pill = "đang chạy"; pillCls = "ok"; }
+    else if (seatData) { camCls = "wait"; camTxt = seatData.model_error ? "YOLO lỗi" : "Đang tải mô hình"; pill = camTxt.toLowerCase(); pillCls = seatData.model_error ? "bad" : "wait"; }
+    else if (seatErr) { camCls = "bad"; camTxt = "Mất kết nối"; pill = "mất kết nối"; pillCls = "bad"; }
+    else { camCls = "wait"; camTxt = "Đang kết nối"; pill = "đang kết nối"; pillCls = "wait"; }
+  }
+  setDot("dCam", camCls); $("tCam").textContent = camTxt;
+  setPill("pillCam", pillCls, pill);
+}
+
+// =====================================================================
+// CHỖ NGỒI: camera (app.py + YOLO26) kết hợp điểm danh RFID
+//   Ghế có người ngồi và học sinh của ghế đã quét VÀO      → ổn
+//   Ghế có người ngồi nhưng học sinh của ghế CHƯA quét thẻ → cần điểm danh
+// =====================================================================
 const normUrl = u => { u = (u || "").trim().replace(/\/+$/, ""); if (u && !/^https?:\/\//i.test(u)) u = "https://" + u; return u; };
 const apiEndpoint = (url, key) => url + "/api/public/seats" + (key ? "?key=" + encodeURIComponent(key) : "");
 
@@ -372,15 +680,14 @@ async function loadSeatCfg() {
     sb.from("seat_assignments").select("seat_id,uid")
   ]);
   const e = a.error || b.error;
-  if (e) { seatErr = "Chưa có bảng trong Supabase — hãy chạy file supabase_v3_seats.sql. (" + e.message + ")"; renderSeatMap(); return; }
+  if (e) { seatErr = "Chưa có bảng trong Supabase. Hãy chạy file supabase_v3_seats.sql. (" + e.message + ")"; renderSeatMap(); return; }
   const m = Object.fromEntries(a.data.map(r => [r.key, r.value]));
   seatCfg = { url: normUrl(m.seat_api_url), key: m.seat_api_key || "" };
   assigns = new Map(b.data.map(r => [r.seat_id, r.uid]));
   if (document.activeElement !== $("apiUrl")) $("apiUrl").value = seatCfg.url;
   if (document.activeElement !== $("apiKey")) $("apiKey").value = seatCfg.key;
-  if (!seatCfg.url) $("cfgBox").open = true;
   seatErr = "";
-  renderSeatMap(); renderAssign(true);
+  renderSystem(); renderSeatMap(); renderAssign(true);
 }
 
 const cfgMsg = (t, cls) => { const m = $("cfgMsg"); m.textContent = t; m.className = cls || ""; };
@@ -393,21 +700,21 @@ $("btnSaveApi").onclick = async () => {
     { key: "seat_api_url", value: url, updated_at: now },
     { key: "seat_api_key", value: key, updated_at: now }
   ]);
-  if (error) return cfgMsg("Lỗi lưu Supabase: " + error.message, "bad");
+  if (error) return cfgMsg("Không lưu được vào Supabase: " + error.message, "bad");
   seatCfg = { url, key }; seatFails = 0; seatErr = "";
   $("apiUrl").value = url;
-  cfgMsg("✔ Đã lưu vào Supabase.", "ok");
+  cfgMsg("Đã lưu vào Supabase.", "ok");
   fetchSeats();
 };
 $("btnTestApi").onclick = async () => {
   const url = normUrl($("apiUrl").value), key = $("apiKey").value.trim();
   if (!url) return cfgMsg("Hãy nhập địa chỉ API.", "bad");
-  cfgMsg("Đang thử…", "");
+  cfgMsg("Đang thử kết nối…", "");
   try {
     const d = await callApi(url, key);
     const n = (d.seats || []).length;
-    cfgMsg(d.model_ready ? `✔ Kết nối được — ${n} ghế.` : `Kết nối được nhưng YOLO chưa sẵn sàng${d.model_error ? ": " + d.model_error : " (đang tải)"}.`, d.model_ready ? "ok" : "bad");
-  } catch (e) { cfgMsg("✖ " + friendlyErr(e), "bad"); }
+    cfgMsg(d.model_ready ? `Kết nối được, camera thấy ${n} ghế.` : `Kết nối được nhưng YOLO chưa sẵn sàng${d.model_error ? ": " + d.model_error : " (đang tải)"}.`, d.model_ready ? "ok" : "bad");
+  } catch (e) { cfgMsg("Không kết nối được: " + friendlyErr(e), "bad"); }
 };
 
 // ----- Lấy trạng thái ghế từ app.py (2 giây/lần) -----
@@ -420,8 +727,9 @@ async function fetchSeats() {
     seatErr = ""; seatFails = 0;
   } catch (e) {
     seatErr = friendlyErr(e);
-    if (++seatFails >= 3) seatData = null;       // lỗi 3 lần liền → coi là mất kết nối
+    if (++seatFails >= 3) seatData = null;       // lỗi 3 lần liền thì coi là mất kết nối
   } finally { seatBusy = false; }
+  renderSystem();
   renderSeatMap();
   renderAssign();
 }
@@ -435,65 +743,86 @@ function evalSeat(seat) {
   if (seat.status === "unknown") return { cls: "", label, text: "Camera chưa xác định", flag: null };
   if (!stu) {
     return seat.status === "seated"
-      ? { cls: "warn", label, text: "Có người ngồi — ghế chưa gán học sinh", flag: "unassigned" }
-      : { cls: "", label, text: "Trống (chưa gán)", flag: null };
+      ? { cls: "warn", label, text: "Có người ngồi, ghế chưa gán học sinh", flag: "unassigned" }
+      : { cls: "", label, text: "Trống, chưa gán học sinh", flag: null };
   }
   if (seat.status === "seated") {
-    if (dir === "in")  return { cls: "ok",  label, text: "✔ Đã điểm danh · đã ngồi", flag: null };
-    if (dir === "out") return { cls: "bad", label, text: "Đã quét RA nhưng vẫn ngồi", flag: "out" };
-    return { cls: "bad", label, text: "⚠ Chưa điểm danh RFID — cần điểm danh", flag: "noscan" };
+    if (dir === "in")  return { cls: "ok",  label, text: "Đã điểm danh, đang ngồi", flag: null };
+    if (dir === "out") return { cls: "bad", label, text: "Đã quét ra về nhưng vẫn ngồi", flag: "out" };
+    return { cls: "bad", label, text: "Chưa điểm danh RFID, cần quét thẻ", flag: "noscan" };
   }
-  if (dir === "in") return { cls: "wait", label, text: "Đã điểm danh · chưa ngồi", flag: null };
-  return { cls: "", label, text: dir === "out" ? "Đã về" : "Chưa đến", flag: null };
+  if (dir === "in") return { cls: "wait", label, text: "Đã điểm danh, chưa ngồi", flag: null };
+  return { cls: "", label, text: dir === "out" ? "Đã ra về" : "Chưa đến", flag: null };
 }
 
-function setConn(text, cls) { const c = $("seatConn"); c.textContent = text; c.className = "conn " + (cls || ""); }
+function setAlerts(list) {
+  const box = $("seatAlert"); box.replaceChildren();
+  list.forEach(a => box.append(el("div", { className: "al " + (a.cls || ""), textContent: a.text })));
+}
+function setBadgeLive(n) { const b = $("badgeLive"); b.textContent = n; b.classList.toggle("on", n > 0); }
 
 function renderSeatMap() {
-  const grid = $("seatGrid"), al = $("seatAlert");
-  grid.replaceChildren(); al.replaceChildren();
+  const grid = $("seatGrid"), conn = $("seatConn");
+  grid.replaceChildren(); $("seatStats").textContent = "";
 
   if (!seatCfg.url) {
-    setConn("Chưa cài API", "");
-    grid.append(el("div", { className: "empty", textContent: seatErr || "Mở “⚙ Cài đặt API camera” bên dưới, dán địa chỉ Cloudflare của app.py rồi bấm Lưu." }));
-    document.title = "Điểm danh RFID"; return;
+    conn.textContent = "Chưa cài camera AI";
+    grid.append(el("div", { className: "empty" },
+      el("p", { textContent: seatErr || "Chưa kết nối camera AI nên chưa có sơ đồ chỗ ngồi. Điểm danh bằng thẻ vẫn hoạt động bình thường.", style: "margin:0 0 10px" }),
+      btn("Cài đặt camera AI", "", () => { openTab("system"); $("apiUrl").focus(); })));
+    setAlerts([{ cls: "amber", text: "Camera AI chưa được cài. Mở mục Hệ thống để dán địa chỉ API." }]);
+    setBadgeLive(0); document.title = "Giám sát và quản lý học sinh · Edge AI"; return;
   }
   if (!seatData) {
-    setConn(seatErr ? "Mất kết nối" : "Đang kết nối…", seatErr ? "bad" : "");
-    grid.append(el("div", { className: "empty", textContent: seatErr || "Đang lấy dữ liệu camera…" }));
-    document.title = "Điểm danh RFID"; return;
+    conn.textContent = seatErr ? "Mất kết nối camera" : "Đang kết nối camera…";
+    grid.append(el("div", { className: "empty", textContent: seatErr || "Đang lấy dữ liệu từ camera…" }));
+    setAlerts(seatErr ? [{ cls: "amber", text: "Mất kết nối camera AI: " + seatErr }] : []);
+    setBadgeLive(0); document.title = "Giám sát và quản lý học sinh · Edge AI"; return;
   }
 
-  const d = seatData;
-  setConn(d.model_ready ? "Camera ✓" : d.model_error ? "YOLO lỗi" : "Đang tải YOLO…", d.model_ready ? "ok" : "bad");
-  if (!d.model_ready && d.model_error) al.append(el("div", { className: "alert amber", textContent: "YOLO chưa chạy được: " + d.model_error }));
+  const d = seatData, alerts = [];
+  conn.textContent = d.model_ready ? "Camera AI đang chạy" : d.model_error ? "YOLO lỗi" : "Đang tải YOLO…";
+  if (!d.model_ready && d.model_error) alerts.push({ cls: "amber", text: "YOLO chưa chạy được: " + d.model_error });
   Object.entries(d.cams || {}).forEach(([cid, mode]) => {
-    if (mode === "offline") al.append(el("div", { className: "alert amber", textContent: `Camera ${cid.replace("cam", "")} đang mất kết nối — chưa theo dõi được chỗ ngồi.` }));
-    if (mode === "moved")   al.append(el("div", { className: "alert amber", textContent: `Camera ${cid.replace("cam", "")} đã bị xoay — mở app.py và bấm “Xác nhận vị trí camera”.` }));
+    const n = cid.replace("cam", "");
+    if (mode === "offline") alerts.push({ cls: "amber", text: `Camera ${n} đang mất kết nối, chưa theo dõi được chỗ ngồi.` });
+    if (mode === "moved")   alerts.push({ cls: "amber", text: `Camera ${n} đã bị xoay. Mở app.py và bấm “Xác nhận vị trí camera”.` });
   });
 
   const res = d.seats.map(s => ({ seat: s, r: evalSeat(s) }));
   const names = f => res.filter(x => x.r.flag === f).map(x => x.r.label).join(", ");
-  if (names("noscan")) al.append(el("div", { className: "alert", textContent: "⚠ Cần điểm danh RFID (đang ngồi nhưng chưa quét thẻ): " + names("noscan") }));
-  if (names("out"))    al.append(el("div", { className: "alert", textContent: "⚠ Đã quét thẻ RA nhưng vẫn ngồi: " + names("out") }));
-  if (names("unassigned")) al.append(el("div", { className: "alert amber", textContent: "Có người ngồi ở ghế chưa gán học sinh: " + names("unassigned") + " (xem mục “Gán ghế”)" }));
+  if (names("noscan"))     alerts.unshift({ cls: "", text: "Cần điểm danh RFID (đang ngồi nhưng chưa quét thẻ): " + names("noscan") });
+  if (names("out"))        alerts.unshift({ cls: "", text: "Đã quét thẻ ra về nhưng vẫn ngồi: " + names("out") });
+  if (names("unassigned")) alerts.push({ cls: "amber", text: "Có người ngồi ở ghế chưa gán học sinh: " + names("unassigned") + ". Gán ghế ở mục Học sinh và thẻ." });
   const nBad = res.filter(x => x.r.flag === "noscan" || x.r.flag === "out").length;
-  document.title = (nBad ? "(" + nBad + ") " : "") + "Điểm danh RFID";
+  if (!alerts.length) alerts.push({ cls: "ok", text: "Mọi chỗ ngồi đều khớp với điểm danh." });
+  setAlerts(alerts);
+  setBadgeLive(nBad);
+  document.title = (nBad ? "(" + nBad + ") " : "") + "Giám sát và quản lý học sinh · Edge AI";
+
+  const seated = res.filter(x => x.seat.status === "seated").length;
+  $("seatStats").textContent = `${d.seats.length} ghế, ${seated} có người ngồi, ${res.filter(x => assigns.has(x.seat.id)).length} ghế đã gán học sinh.`;
 
   [...new Set(d.seats.map(s => s.day))].sort((a, b) => a - b).forEach(day => {
-    const box = el("div", { className: "dseats" });
+    const col = el("div", { className: "dcol" }, el("div", { className: "dtitle", textContent: "Dãy " + day }));
     res.filter(x => x.seat.day === day).forEach(x => {
-      box.append(el("div", { className: "sc " + x.r.cls, title: `Dãy ${day} · ghế ${x.seat.name}` + (x.seat.seated_at ? ` · ngồi từ ${x.seat.seated_at}` : "") },
-        el("b", { textContent: x.r.label }), el("span", { textContent: x.r.text })));
+      const isSeated = x.seat.status === "seated";
+      const card = el("div", { className: "seat " + x.r.cls + (isSeated ? " seated" : ""), title: `Dãy ${day}, ghế ${x.seat.name}` + (x.seat.seated_at ? `, ngồi từ ${x.seat.seated_at}` : "") });
+      if (isSeated) card.append(el("i", { className: "br" }), el("em", { className: "tg", textContent: x.seat.seated_at ? "ngồi từ " + x.seat.seated_at : "đang ngồi", style: "font-style:normal" }));
+      card.append(el("b", { textContent: x.r.label }), el("span", { textContent: x.r.text }));
+      col.append(card);
     });
-    grid.append(el("div", { className: "dcol" }, el("div", { className: "dtitle", textContent: "Dãy " + day }), box));
+    grid.append(col);
   });
 }
 
-// ----- Gán ghế ↔ học sinh -----
+// ----- Gán ghế và học sinh -----
 function renderAssign(force) {
   const box = $("assign");
-  if (!seatData) { if (force) { box.replaceChildren(el("div", { className: "empty", textContent: "Cần kết nối API camera để lấy danh sách ghế." })); asgSig = ""; } return; }
+  if (!seatData) {
+    if (force || !box.firstChild) { box.replaceChildren(el("div", { className: "empty", textContent: "Cần kết nối camera AI (mục Hệ thống) để lấy danh sách ghế." })); asgSig = ""; }
+    return;
+  }
   const pool = students.filter(s => s.class_name === getCls());
   const sig = seatData.seats.map(s => s.id).join() + "|" + pool.map(s => s.uid + s.name).join() + "|" + [...assigns].join();
   if (!force && sig === asgSig) return;
@@ -501,8 +830,9 @@ function renderAssign(force) {
   asgSig = sig;
   box.replaceChildren();
   seatData.seats.forEach(seat => {
-    const sel = el("select");
-    sel.append(el("option", { value: "", textContent: "— chưa gán —" }));
+    const sel = el("select", { className: "inp" });
+    sel.setAttribute("aria-label", `Học sinh ngồi ghế ${seat.name}`);
+    sel.append(el("option", { value: "", textContent: "Chưa gán" }));
     pool.forEach(s => sel.append(el("option", { value: s.uid, textContent: s.name })));
     const cur = assigns.get(seat.id);
     if (cur && !pool.some(s => s.uid === cur)) {          // học sinh thuộc lớp khác hoặc đã bị xoá
@@ -511,14 +841,14 @@ function renderAssign(force) {
     }
     sel.value = cur || "";
     sel.onchange = () => assignSeat(seat.id, sel.value);
-    box.append(el("div", { className: "row" }, el("span", { className: "grow", textContent: `Dãy ${seat.day} · ${seat.name}` }), sel));
+    box.append(el("div", { className: "row" }, el("span", { className: "grow", textContent: `Dãy ${seat.day}, ghế ${seat.name}` }), sel));
   });
 }
 
 async function assignSeat(seatId, uid) {
   const now = new Date().toISOString();
   if (uid) {
-    // một học sinh chỉ ngồi một ghế → gỡ ghế cũ (nếu có)
+    // một học sinh chỉ ngồi một ghế, nên gỡ ghế cũ (nếu có)
     for (const [sid, u] of [...assigns]) {
       if (u === uid && sid !== seatId) {
         const r = await sb.from("seat_assignments").delete().eq("seat_id", sid);
@@ -534,13 +864,13 @@ async function assignSeat(seatId, uid) {
     if (error) return showError(error.message);
     assigns.delete(seatId);
   }
-  showError("");
+  toast("Đã lưu chỗ ngồi");
   if (document.activeElement) document.activeElement.blur();
   renderAssign(true); renderSeatMap();
 }
 
 $("btnAuto").onclick = async () => {
-  if (!seatData) return alert("Chưa kết nối API camera.");
+  if (!seatData) return alert("Chưa kết nối camera AI.");
   const key = s => toAscii(s).toLowerCase().replace(/\s+/g, " ");
   const pool = students.filter(s => s.class_name === getCls());
   const used = new Set(assigns.values()), rows = [], now = new Date().toISOString();
@@ -560,14 +890,14 @@ $("btnAuto").onclick = async () => {
   alert(`Đã ghép ${rows.length}/${seatData.seats.length} ghế. Hãy kiểm tra lại các ghế còn lại.`);
 };
 
-// Lớp mặc định: lần trước đã chọn, hoặc "12A3"
+// ---------- Khởi động ----------
 try { $("cls").value = localStorage.getItem("cls") || "12A3"; } catch (e) { $("cls").value = "12A3"; }
 load();
 loadSeatCfg().then(fetchSeats);
 sb.channel("rfid-live")
   .on("postgres_changes", { event: "*", schema: "public", table: "scans" }, load)
   .on("postgres_changes", { event: "*", schema: "public", table: "students" }, load)
-  .subscribe(st => { $("conn").textContent = st === "SUBSCRIBED" ? "realtime ✓" : st.toLowerCase(); });
+  .subscribe(st => { rtOk = (st === "SUBSCRIBED"); renderSystem(); });
 </script>
 </body>
 </html>
