@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Điểm danh RFID</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root { --bg:#f1f5f9; --card:#fff; --line:#e2e8f0; --txt:#0f172a; --dim:#64748b;
+          --pri:#2563eb; --ok:#16a34a; --okbg:#dcfce7; --warn:#b45309; --warnbg:#fef3c7;
+          --err:#dc2626; --errbg:#fee2e2; --gray:#e2e8f0; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--txt); margin: 0; padding: 16px; }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 1.45rem; margin: 0; }
+  h2 { font-size: 1.05rem; margin: 0 0 12px; }
+  .sub { color: var(--dim); font-size: .85rem; }
+  .classbox { display: flex; align-items: center; gap: 8px; }
+  .classbox input { width: 120px; font-weight: 600; text-align: center; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .stat .n { font-size: 2rem; font-weight: 700; line-height: 1.1; }
+  .stat .l { color: var(--dim); font-size: .85rem; }
+  .stat.ok .n { color: var(--ok); } .stat.warn .n { color: var(--warn); } .stat.err .n { color: var(--err); }
+  .bar { height: 8px; background: var(--gray); border-radius: 99px; overflow: hidden; margin-top: 8px; }
+  .bar > i { display: block; height: 100%; background: var(--ok); width: 0; transition: width .3s; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  .last { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border-left: 5px solid var(--ok); }
+  .last.out { border-left-color: #f59e0b; } .last.none { border-left-color: var(--gray); }
+  .last .nm { font-size: 1.3rem; font-weight: 700; }
+  .row { display: flex; gap: 8px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .row:first-child { border-top: 0; }
+  .grow { flex: 1; min-width: 130px; }
+  .uid { font-family: ui-monospace, Consolas, monospace; background: #f1f5f9; padding: 2px 8px; border-radius: 6px; font-size: .85rem; }
+  .time { color: var(--dim); font-size: .82rem; white-space: nowrap; }
+  .chip { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: .78rem; font-weight: 600; }
+  .chip.in { background: var(--okbg); color: var(--ok); }
+  .chip.out { background: var(--warnbg); color: var(--warn); }
+  .chip.absent { background: var(--gray); color: var(--dim); }
+  input[type=text], input[type=password], select { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: .95rem; min-width: 0; background: #fff; color: var(--txt); }
+  button { padding: 7px 12px; border: 0; border-radius: 8px; background: var(--pri); color: #fff; font-size: .85rem; cursor: pointer; }
+  button.sec { background: #e2e8f0; color: var(--txt); }
+  button.del { background: var(--errbg); color: var(--err); }
+  button.big { padding: 10px 16px; font-size: .92rem; }
+  .empty { color: var(--dim); font-size: .9rem; padding: 6px 0; }
+  .tools { display: flex; gap: 10px; flex-wrap: wrap; }
+  #err { color: var(--err); }
+
+  /* ===== Giám sát chỗ ngồi (camera) ===== */
+  .smhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .smhead h2 { margin: 0; }
+  .conn { font-size: .78rem; font-weight: 600; padding: 3px 11px; border-radius: 99px; background: var(--gray); color: var(--dim); }
+  .conn.ok { background: var(--okbg); color: var(--ok); } .conn.bad { background: var(--errbg); color: var(--err); }
+  .alerts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+  .alert { border-radius: 10px; padding: 10px 12px; font-size: .92rem; font-weight: 600; background: var(--errbg); color: var(--err); border: 1px solid #fecaca; }
+  .alert.amber { background: var(--warnbg); color: var(--warn); border-color: #fcd34d; }
+  .sgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  @media (max-width: 640px) { .sgrid { grid-template-columns: repeat(2, 1fr); } }
+  .dcol { border: 1px solid var(--line); border-radius: 12px; padding: 8px; background: #f8fafc; }
+  .dtitle { font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); text-align: center; margin-bottom: 6px; }
+  .dseats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .sc { border-radius: 10px; padding: 8px 5px; text-align: center; border: 1px solid var(--line); background: #fff; min-height: 70px; display: flex; flex-direction: column; justify-content: center; gap: 3px; color: var(--dim); }
+  .sc b { font-size: .85rem; color: var(--txt); }
+  .sc span { font-size: .7rem; line-height: 1.25; }
+  .sc.ok { background: var(--okbg); border-color: #86efac; color: #166534; }
+  .sc.bad { background: var(--errbg); border-color: #fca5a5; color: var(--err); }
+  .sc.bad b { color: var(--err); }
+  .sc.warn { background: var(--warnbg); border-color: #fcd34d; color: var(--warn); }
+  .sc.wait { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: .75rem; color: var(--dim); }
+  details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+  summary { cursor: pointer; font-weight: 600; font-size: .92rem; }
+  .cfg { display: grid; gap: 8px; margin-top: 10px; }
+  .cfg label { font-size: .8rem; color: var(--dim); display: block; margin-bottom: 3px; }
+  .cfg input { width: 100%; }
+  #cfgMsg { font-size: .85rem; margin-top: 8px; }
+  #cfgMsg.ok { color: var(--ok); } #cfgMsg.bad { color: var(--err); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Điểm danh RFID</h1>
+      <div class="sub">Kết nối: <span id="conn">đang kết nối...</span> <span id="err"></span></div>
+    </div>
+    <div class="classbox">
+      <label for="cls" class="sub">Lớp</label>
+      <input type="text" id="cls" list="clsList" placeholder="12A3">
+      <datalist id="clsList"></datalist>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="stat"><div class="n" id="sTotal">0</div><div class="l">Sĩ số lớp</div></div>
+    <div class="stat ok"><div class="n" id="sIn">0</div><div class="l">Có mặt</div>
+      <div class="bar"><i id="bar"></i></div></div>
+    <div class="stat warn"><div class="n" id="sOut">0</div><div class="l">Đã ra về</div></div>
+    <div class="stat err"><div class="n" id="sAbs">0</div><div class="l">Chưa đến</div></div>
+  </div>
+
+  <div class="card last none" id="lastCard">
+    <div class="grow">
+      <div class="sub">Học sinh quét gần nhất</div>
+      <div class="nm" id="lastName">Chưa có lượt quét hôm nay</div>
+    </div>
+    <div id="lastInfo"></div>
+  </div>
+
+  <div class="card">
+    <div class="smhead">
+      <h2>Chỗ ngồi (camera + RFID)</h2>
+      <span class="conn" id="seatConn">Chưa cài API</span>
+    </div>
+    <div class="alerts" id="seatAlert"></div>
+    <div class="sgrid" id="seatGrid"></div>
+    <div class="legend">
+      <span>🟩 Đã điểm danh &amp; đã ngồi</span><span>🟥 Ngồi nhưng chưa quét thẻ</span>
+      <span>🟦 Đã quét thẻ, chưa ngồi</span><span>🟨 Ghế chưa gán học sinh</span><span>⬜ Trống / chưa đến</span>
+    </div>
+
+    <details id="cfgBox">
+      <summary>⚙ Cài đặt API camera</summary>
+      <div class="cfg">
+        <div>
+          <label for="apiUrl">Địa chỉ API (link Cloudflare của app.py)</label>
+          <input type="text" id="apiUrl" placeholder="https://ten-cua-ban.trycloudflare.com" autocomplete="off">
+        </div>
+        <div>
+          <label for="apiKey">Khoá API (đúng với SEAT_API_KEY trong app.py; bỏ trống nếu không đặt)</label>
+          <input type="password" id="apiKey" placeholder="••••••" autocomplete="off">
+        </div>
+        <div class="tools">
+          <button id="btnSaveApi">Lưu vào Supabase</button>
+          <button class="sec" id="btnTestApi">Thử kết nối</button>
+        </div>
+        <div id="cfgMsg"></div>
+      </div>
+    </details>
+
+    <details id="asgBox">
+      <summary>🔗 Gán ghế ↔ học sinh</summary>
+      <div class="sub" style="margin:8px 0">Mỗi ghế trên camera ứng với một học sinh (theo lớp đang chọn ở góc trên). Lưu tự động khi chọn.</div>
+      <div class="tools" style="margin-bottom:6px"><button class="sec" id="btnAuto">Tự ghép theo tên</button></div>
+      <div id="assign"></div>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>Điểm danh hôm nay</h2>
+    <div id="attend"></div>
+  </div>
+
+  <div class="card">
+    <h2>Thẻ mới chưa gán tên</h2>
+    <div id="pending"></div>
+  </div>
+
+  <div class="card">
+    <h2>Lịch sử quét hôm nay</h2>
+    <div id="history"></div>
+  </div>
+
+  <div class="card">
+    <h2>Công cụ test</h2>
+    <div class="sub" style="margin-bottom:10px">Xóa lượt quét để thử lại từ đầu. Màn hình ESP32 cập nhật sĩ số sau tối đa 60 giây hoặc ở lần quét kế tiếp.</div>
+    <div class="tools">
+      <button class="sec big" id="btnToday">Xóa lượt quét hôm nay (lớp này)</button>
+      <button class="del big" id="btnAll">Xóa toàn bộ lịch sử quét</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===== CẤU HÌNH =====
+const SB_URL = "https://zrgkbqrpdwgdrzanopxa.supabase.co";
+const SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpyZ2ticXJwZHdnZHJ6YW5vcHhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwODg2MzYsImV4cCI6MjExMTY2NDYzNn0._iyJ5DT4TDS_87ATn4l_u67NNts-NZoE_lwIFmIggJs";
+// =====================
+
+const sb = supabase.createClient(SB_URL, SB_KEY);
+const TZ = "Asia/Ho_Chi_Minh";
+let students = [], todayScans = [], recentScans = [];
+
+const $ = id => document.getElementById(id);
+const hm = t => new Date(t).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", timeZone: TZ });
+const dayStartISO = () => {
+  const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date());   // YYYY-MM-DD
+  return new Date(ymd + "T00:00:00+07:00").toISOString();
+};
+const toAscii = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").trim();
+const getCls = () => ($("cls").value || "").trim() || "12A3";
+
+// Tạo phần tử DOM an toàn (không dùng innerHTML để tránh chèn mã từ tên)
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  kids.forEach(k => e.append(k));
+  return e;
+}
+const chip = (text, cls) => el("span", { className: "chip " + cls, textContent: text });
+const btn = (text, cls, fn) => { const b = el("button", { textContent: text, className: cls }); b.onclick = fn; return b; };
+const showError = m => { $("err").textContent = m ? " — Lỗi: " + m : ""; };
+async function run(p) { const { error } = await p; if (error) { showError(error.message); return false; } showError(""); await load(); return true; }
+
+// ----- Ghi / xóa dữ liệu -----
+function saveStudent(uid, name, cls) {
+  name = name.normalize("NFC").trim(); cls = cls.trim();
+  if (!name) return alert("Hãy nhập tên học sinh");
+  if (!cls) return alert("Hãy nhập tên lớp");
+  return run(sb.from("students").upsert({ uid, name, name_ascii: toAscii(name), class_name: cls }));
+}
+function editStudent(s) {
+  const n = prompt("Tên học sinh:", s.name); if (n === null) return;
+  const c = prompt("Lớp:", s.class_name); if (c === null) return;
+  saveStudent(s.uid, n, c);
+}
+function removeStudent(s) {
+  if (confirm(`Gỡ thẻ ${s.uid} khỏi "${s.name}"?`)) run(sb.from("students").delete().eq("uid", s.uid));
+}
+function delScan(id) { run(sb.from("scans").delete().eq("id", id)); }
+function resetStudentToday(s) {
+  if (confirm(`Xóa các lượt quét hôm nay của "${s.name}"?`))
+    run(sb.from("scans").delete().eq("uid", s.uid).gte("created_at", dayStartISO()));
+}
+$("btnToday").onclick = () => {
+  const uids = students.filter(s => s.class_name === getCls()).map(s => s.uid);
+  if (!uids.length) return alert("Lớp này chưa có học sinh nào.");
+  if (confirm(`Xóa MỌI lượt quét hôm nay của lớp ${getCls()}?`))
+    run(sb.from("scans").delete().in("uid", uids).gte("created_at", dayStartISO()));
+};
+$("btnAll").onclick = () => {
+  if (confirm("Xóa TOÀN BỘ lịch sử quét (mọi ngày, mọi lớp)? Không thể hoàn tác.")) run(sb.from("scans").delete().gt("id", 0));
+};
+$("cls").onchange = () => { try { localStorage.setItem("cls", getCls()); } catch (e) {} render(); renderAssign(true); };
+
+// ----- Hiển thị -----
+function render() {
+  const cls = getCls();
+  const inClass = students.filter(s => s.class_name === cls);
+  const byUid = new Map(students.map(s => [s.uid, s]));
+
+  // Trạng thái từng học sinh hôm nay: giờ vào đầu tiên, giờ ra cuối cùng, lượt quét cuối
+  const status = new Map();
+  todayScans.filter(s => s.direction).forEach(s => {
+    const st = status.get(s.uid) || { inT: null, outT: null, dir: null };
+    if (s.direction === "in" && !st.inT) st.inT = s.created_at;
+    if (s.direction === "out") st.outT = s.created_at;
+    st.dir = s.direction;
+    status.set(s.uid, st);
+  });
+
+  // Thống kê
+  const total = inClass.length;
+  const nIn = inClass.filter(s => status.get(s.uid)?.dir === "in").length;
+  const nOut = inClass.filter(s => status.get(s.uid)?.dir === "out").length;
+  $("sTotal").textContent = total; $("sIn").textContent = nIn;
+  $("sOut").textContent = nOut;   $("sAbs").textContent = total - nIn - nOut;
+  $("bar").style.width = total ? (nIn * 100 / total) + "%" : "0";
+
+  // Danh sách lớp gợi ý
+  const dl = $("clsList"); dl.replaceChildren();
+  [...new Set(students.map(s => s.class_name))].forEach(c => dl.append(el("option", { value: c })));
+
+  // Quét gần nhất
+  const classScans = todayScans.filter(s => s.direction && byUid.get(s.uid)?.class_name === cls);
+  const last = classScans[classScans.length - 1];
+  const lc = $("lastCard"), li = $("lastInfo"); li.replaceChildren();
+  if (last) {
+    lc.className = "card last " + (last.direction === "in" ? "" : "out");
+    $("lastName").textContent = byUid.get(last.uid).name;
+    li.append(chip(last.direction === "in" ? "VÀO" : "RA", last.direction), " ", el("span", { className: "time", textContent: hm(last.created_at) }));
+  } else { lc.className = "card last none"; $("lastName").textContent = "Chưa có lượt quét hôm nay"; }
+
+  // Bảng điểm danh
+  const at = $("attend"); at.replaceChildren();
+  inClass.forEach(s => {
+    const st = status.get(s.uid);
+    const state = !st ? "absent" : st.dir === "in" ? "in" : "out";
+    at.append(el("div", { className: "row" },
+      el("span", { className: "grow", textContent: s.name }),
+      el("span", { className: "uid", textContent: s.uid }),
+      chip(state === "absent" ? "Chưa đến" : state === "in" ? "Có mặt" : "Đã về", state),
+      el("span", { className: "time", textContent: "Vào: " + (st?.inT ? hm(st.inT) : "--") + "  Ra: " + (st?.outT ? hm(st.outT) : "--") }),
+      btn("Reset hôm nay", "sec", () => resetStudentToday(s)),
+      btn("Sửa", "sec", () => editStudent(s)),
+      btn("Gỡ thẻ", "del", () => removeStudent(s))));
+  });
+  if (!inClass.length) at.append(el("div", { className: "empty", textContent: `Lớp ${cls} chưa có học sinh. Quét thẻ rồi gán tên ở mục bên dưới.` }));
+
+  // Thẻ mới chưa gán
+  const pe = $("pending"); pe.replaceChildren();
+  const seen = new Set();
+  recentScans.forEach(s => {
+    if (byUid.has(s.uid) || seen.has(s.uid)) return;
+    seen.add(s.uid);
+    const name = el("input", { type: "text", placeholder: "Họ và tên" });
+    const cInp = el("input", { type: "text", value: cls, style: "width:80px" });
+    const save = btn("Lưu", "", () => saveStudent(s.uid, name.value, cInp.value));
+    name.onkeydown = e => { if (e.key === "Enter") save.click(); };
+    pe.append(el("div", { className: "row" },
+      el("span", { className: "uid", textContent: s.uid }),
+      el("span", { className: "time", textContent: hm(s.created_at) }),
+      el("span", { className: "grow" }, name), cInp, save,
+      btn("Xóa", "del", () => run(sb.from("scans").delete().eq("uid", s.uid)))));
+  });
+  if (!seen.size) pe.append(el("div", { className: "empty", textContent: "Không có thẻ mới. Quét một thẻ chưa đăng ký bằng ESP32 để thấy ở đây." }));
+
+  // Lịch sử hôm nay
+  const hi = $("history"); hi.replaceChildren();
+  classScans.slice().reverse().slice(0, 40).forEach(s => {
+    hi.append(el("div", { className: "row" },
+      el("span", { className: "grow", textContent: byUid.get(s.uid).name }),
+      chip(s.direction === "in" ? "VÀO" : "RA", s.direction),
+      el("span", { className: "time", textContent: hm(s.created_at) }),
+      btn("Xóa", "del", () => delScan(s.id))));
+  });
+  if (!classScans.length) hi.append(el("div", { className: "empty", textContent: "Chưa có lượt quét nào hôm nay." }));
+
+  // Chỗ ngồi dùng lại trạng thái điểm danh vừa tính
+  lastStatus = status; lastByUid = byUid;
+  renderSeatMap();
+  renderAssign();
+}
+
+async function load() {
+  const [a, b, c] = await Promise.all([
+    sb.from("students").select("*").order("name"),
+    sb.from("scans").select("*").gte("created_at", dayStartISO()).order("created_at", { ascending: true }).limit(2000),
+    sb.from("scans").select("*").order("created_at", { ascending: false }).limit(100)
+  ]);
+  const e = a.error || b.error || c.error;
+  if (e) { showError(e.message); return; }
+  showError("");
+  students = a.data; todayScans = b.data; recentScans = c.data;
+  render();
+}
+
+// =====================================================================
+// CHỖ NGỒI: camera (app.py + YOLO26) × điểm danh RFID
+//   Ghế có người ngồi + học sinh của ghế đã quét VÀO  → OK
+//   Ghế có người ngồi + học sinh của ghế CHƯA quét    → "Chưa điểm danh RFID — cần điểm danh"
+// =====================================================================
+let seatCfg = { url: "", key: "" };      // lưu trong Supabase (bảng app_settings)
+let assigns = new Map();                 // seat_id -> uid  (bảng seat_assignments)
+let seatData = null, seatErr = "", seatFails = 0, seatBusy = false, asgSig = "";
+let lastStatus = new Map(), lastByUid = new Map();
+
+const normUrl = u => { u = (u || "").trim().replace(/\/+$/, ""); if (u && !/^https?:\/\//i.test(u)) u = "https://" + u; return u; };
+const apiEndpoint = (url, key) => url + "/api/public/seats" + (key ? "?key=" + encodeURIComponent(key) : "");
+
+function friendlyErr(e) {
+  if (e.name === "AbortError") return "Hết thời gian chờ API";
+  if (e.message === "Failed to fetch") return "Không gọi được API (sai địa chỉ, tunnel Cloudflare đã tắt, hoặc web https gọi API http)";
+  return e.message;
+}
+async function callApi(url, key) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 6000);
+  try {
+    const r = await fetch(apiEndpoint(url, key), { cache: "no-store", signal: ctl.signal });
+    if (r.status === 401) throw new Error("Sai khoá API");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+// ----- Đọc / ghi cấu hình trong Supabase -----
+async function loadSeatCfg() {
+  const [a, b] = await Promise.all([
+    sb.from("app_settings").select("key,value").in("key", ["seat_api_url", "seat_api_key"]),
+    sb.from("seat_assignments").select("seat_id,uid")
+  ]);
+  const e = a.error || b.error;
+  if (e) { seatErr = "Chưa có bảng trong Supabase — hãy chạy file supabase_v3_seats.sql. (" + e.message + ")"; renderSeatMap(); return; }
+  const m = Object.fromEntries(a.data.map(r => [r.key, r.value]));
+  seatCfg = { url: normUrl(m.seat_api_url), key: m.seat_api_key || "" };
+  assigns = new Map(b.data.map(r => [r.seat_id, r.uid]));
+  if (document.activeElement !== $("apiUrl")) $("apiUrl").value = seatCfg.url;
+  if (document.activeElement !== $("apiKey")) $("apiKey").value = seatCfg.key;
+  if (!seatCfg.url) $("cfgBox").open = true;
+  seatErr = "";
+  renderSeatMap(); renderAssign(true);
+}
+
+const cfgMsg = (t, cls) => { const m = $("cfgMsg"); m.textContent = t; m.className = cls || ""; };
+
+$("btnSaveApi").onclick = async () => {
+  const url = normUrl($("apiUrl").value), key = $("apiKey").value.trim();
+  if (!url) return cfgMsg("Hãy nhập địa chỉ API.", "bad");
+  const now = new Date().toISOString();
+  const { error } = await sb.from("app_settings").upsert([
+    { key: "seat_api_url", value: url, updated_at: now },
+    { key: "seat_api_key", value: key, updated_at: now }
+  ]);
+  if (error) return cfgMsg("Lỗi lưu Supabase: " + error.message, "bad");
+  seatCfg = { url, key }; seatFails = 0; seatErr = "";
+  $("apiUrl").value = url;
+  cfgMsg("✔ Đã lưu vào Supabase.", "ok");
+  fetchSeats();
+};
+$("btnTestApi").onclick = async () => {
+  const url = normUrl($("apiUrl").value), key = $("apiKey").value.trim();
+  if (!url) return cfgMsg("Hãy nhập địa chỉ API.", "bad");
+  cfgMsg("Đang thử…", "");
+  try {
+    const d = await callApi(url, key);
+    const n = (d.seats || []).length;
+    cfgMsg(d.model_ready ? `✔ Kết nối được — ${n} ghế.` : `Kết nối được nhưng YOLO chưa sẵn sàng${d.model_error ? ": " + d.model_error : " (đang tải)"}.`, d.model_ready ? "ok" : "bad");
+  } catch (e) { cfgMsg("✖ " + friendlyErr(e), "bad"); }
+};
+
+// ----- Lấy trạng thái ghế từ app.py (2 giây/lần) -----
+async function fetchSeats() {
+  if (seatBusy) return;
+  if (!seatCfg.url) { seatData = null; renderSeatMap(); return; }
+  seatBusy = true;
+  try {
+    seatData = await callApi(seatCfg.url, seatCfg.key);
+    seatErr = ""; seatFails = 0;
+  } catch (e) {
+    seatErr = friendlyErr(e);
+    if (++seatFails >= 3) seatData = null;       // lỗi 3 lần liền → coi là mất kết nối
+  } finally { seatBusy = false; }
+  renderSeatMap();
+  renderAssign();
+}
+setInterval(() => { if (!document.hidden) fetchSeats(); }, 2000);
+
+// ----- Đánh giá từng ghế -----
+function evalSeat(seat) {
+  const uid = assigns.get(seat.id), stu = uid ? lastByUid.get(uid) : null;
+  const dir = stu ? lastStatus.get(uid)?.dir : null;
+  const label = stu ? stu.name : seat.name;
+  if (seat.status === "unknown") return { cls: "", label, text: "Camera chưa xác định", flag: null };
+  if (!stu) {
+    return seat.status === "seated"
+      ? { cls: "warn", label, text: "Có người ngồi — ghế chưa gán học sinh", flag: "unassigned" }
+      : { cls: "", label, text: "Trống (chưa gán)", flag: null };
+  }
+  if (seat.status === "seated") {
+    if (dir === "in")  return { cls: "ok",  label, text: "✔ Đã điểm danh · đã ngồi", flag: null };
+    if (dir === "out") return { cls: "bad", label, text: "Đã quét RA nhưng vẫn ngồi", flag: "out" };
+    return { cls: "bad", label, text: "⚠ Chưa điểm danh RFID — cần điểm danh", flag: "noscan" };
+  }
+  if (dir === "in") return { cls: "wait", label, text: "Đã điểm danh · chưa ngồi", flag: null };
+  return { cls: "", label, text: dir === "out" ? "Đã về" : "Chưa đến", flag: null };
+}
+
+function setConn(text, cls) { const c = $("seatConn"); c.textContent = text; c.className = "conn " + (cls || ""); }
+
+function renderSeatMap() {
+  const grid = $("seatGrid"), al = $("seatAlert");
+  grid.replaceChildren(); al.replaceChildren();
+
+  if (!seatCfg.url) {
+    setConn("Chưa cài API", "");
+    grid.append(el("div", { className: "empty", textContent: seatErr || "Mở “⚙ Cài đặt API camera” bên dưới, dán địa chỉ Cloudflare của app.py rồi bấm Lưu." }));
+    document.title = "Điểm danh RFID"; return;
+  }
+  if (!seatData) {
+    setConn(seatErr ? "Mất kết nối" : "Đang kết nối…", seatErr ? "bad" : "");
+    grid.append(el("div", { className: "empty", textContent: seatErr || "Đang lấy dữ liệu camera…" }));
+    document.title = "Điểm danh RFID"; return;
+  }
+
+  const d = seatData;
+  setConn(d.model_ready ? "Camera ✓" : d.model_error ? "YOLO lỗi" : "Đang tải YOLO…", d.model_ready ? "ok" : "bad");
+  if (!d.model_ready && d.model_error) al.append(el("div", { className: "alert amber", textContent: "YOLO chưa chạy được: " + d.model_error }));
+  Object.entries(d.cams || {}).forEach(([cid, mode]) => {
+    if (mode === "offline") al.append(el("div", { className: "alert amber", textContent: `Camera ${cid.replace("cam", "")} đang mất kết nối — chưa theo dõi được chỗ ngồi.` }));
+    if (mode === "moved")   al.append(el("div", { className: "alert amber", textContent: `Camera ${cid.replace("cam", "")} đã bị xoay — mở app.py và bấm “Xác nhận vị trí camera”.` }));
+  });
+
+  const res = d.seats.map(s => ({ seat: s, r: evalSeat(s) }));
+  const names = f => res.filter(x => x.r.flag === f).map(x => x.r.label).join(", ");
+  if (names("noscan")) al.append(el("div", { className: "alert", textContent: "⚠ Cần điểm danh RFID (đang ngồi nhưng chưa quét thẻ): " + names("noscan") }));
+  if (names("out"))    al.append(el("div", { className: "alert", textContent: "⚠ Đã quét thẻ RA nhưng vẫn ngồi: " + names("out") }));
+  if (names("unassigned")) al.append(el("div", { className: "alert amber", textContent: "Có người ngồi ở ghế chưa gán học sinh: " + names("unassigned") + " (xem mục “Gán ghế”)" }));
+  const nBad = res.filter(x => x.r.flag === "noscan" || x.r.flag === "out").length;
+  document.title = (nBad ? "(" + nBad + ") " : "") + "Điểm danh RFID";
+
+  [...new Set(d.seats.map(s => s.day))].sort((a, b) => a - b).forEach(day => {
+    const box = el("div", { className: "dseats" });
+    res.filter(x => x.seat.day === day).forEach(x => {
+      box.append(el("div", { className: "sc " + x.r.cls, title: `Dãy ${day} · ghế ${x.seat.name}` + (x.seat.seated_at ? ` · ngồi từ ${x.seat.seated_at}` : "") },
+        el("b", { textContent: x.r.label }), el("span", { textContent: x.r.text })));
+    });
+    grid.append(el("div", { className: "dcol" }, el("div", { className: "dtitle", textContent: "Dãy " + day }), box));
+  });
+}
+
+// ----- Gán ghế ↔ học sinh -----
+function renderAssign(force) {
+  const box = $("assign");
+  if (!seatData) { if (force) { box.replaceChildren(el("div", { className: "empty", textContent: "Cần kết nối API camera để lấy danh sách ghế." })); asgSig = ""; } return; }
+  const pool = students.filter(s => s.class_name === getCls());
+  const sig = seatData.seats.map(s => s.id).join() + "|" + pool.map(s => s.uid + s.name).join() + "|" + [...assigns].join();
+  if (!force && sig === asgSig) return;
+  if (box.contains(document.activeElement)) return;      // đang chọn dở thì không vẽ lại
+  asgSig = sig;
+  box.replaceChildren();
+  seatData.seats.forEach(seat => {
+    const sel = el("select");
+    sel.append(el("option", { value: "", textContent: "— chưa gán —" }));
+    pool.forEach(s => sel.append(el("option", { value: s.uid, textContent: s.name })));
+    const cur = assigns.get(seat.id);
+    if (cur && !pool.some(s => s.uid === cur)) {          // học sinh thuộc lớp khác hoặc đã bị xoá
+      const o = students.find(s => s.uid === cur);
+      sel.append(el("option", { value: cur, textContent: o ? `${o.name} (${o.class_name})` : cur + " (không còn)" }));
+    }
+    sel.value = cur || "";
+    sel.onchange = () => assignSeat(seat.id, sel.value);
+    box.append(el("div", { className: "row" }, el("span", { className: "grow", textContent: `Dãy ${seat.day} · ${seat.name}` }), sel));
+  });
+}
+
+async function assignSeat(seatId, uid) {
+  const now = new Date().toISOString();
+  if (uid) {
+    // một học sinh chỉ ngồi một ghế → gỡ ghế cũ (nếu có)
+    for (const [sid, u] of [...assigns]) {
+      if (u === uid && sid !== seatId) {
+        const r = await sb.from("seat_assignments").delete().eq("seat_id", sid);
+        if (r.error) return showError(r.error.message);
+        assigns.delete(sid);
+      }
+    }
+    const { error } = await sb.from("seat_assignments").upsert({ seat_id: seatId, uid, updated_at: now });
+    if (error) return showError(error.message);
+    assigns.set(seatId, uid);
+  } else {
+    const { error } = await sb.from("seat_assignments").delete().eq("seat_id", seatId);
+    if (error) return showError(error.message);
+    assigns.delete(seatId);
+  }
+  showError("");
+  if (document.activeElement) document.activeElement.blur();
+  renderAssign(true); renderSeatMap();
+}
+
+$("btnAuto").onclick = async () => {
+  if (!seatData) return alert("Chưa kết nối API camera.");
+  const key = s => toAscii(s).toLowerCase().replace(/\s+/g, " ");
+  const pool = students.filter(s => s.class_name === getCls());
+  const used = new Set(assigns.values()), rows = [], now = new Date().toISOString();
+  seatData.seats.forEach(seat => {
+    if (assigns.has(seat.id)) return;
+    const sk = key(seat.name), avail = pool.filter(s => !used.has(s.uid));
+    let hits = avail.filter(s => key(s.name) === sk);                              // trùng hẳn tên
+    if (!hits.length) hits = avail.filter(s => key(s.name).endsWith(" " + sk));    // họ tên đầy đủ kết thúc bằng tên ghế
+    if (!hits.length) hits = avail.filter(s => sk.endsWith(" " + key(s.name)));    // học sinh chỉ lưu tên gọi
+    if (hits.length === 1) { used.add(hits[0].uid); rows.push({ seat_id: seat.id, uid: hits[0].uid, updated_at: now }); }
+  });
+  if (!rows.length) return alert("Không ghép tự động được ghế nào. Hãy chọn tay ở danh sách bên dưới.");
+  const { error } = await sb.from("seat_assignments").upsert(rows);
+  if (error) return showError(error.message);
+  rows.forEach(r => assigns.set(r.seat_id, r.uid));
+  renderAssign(true); renderSeatMap();
+  alert(`Đã ghép ${rows.length}/${seatData.seats.length} ghế. Hãy kiểm tra lại các ghế còn lại.`);
+};
+
+// Lớp mặc định: lần trước đã chọn, hoặc "12A3"
+try { $("cls").value = localStorage.getItem("cls") || "12A3"; } catch (e) { $("cls").value = "12A3"; }
+load();
+loadSeatCfg().then(fetchSeats);
+sb.channel("rfid-live")
+  .on("postgres_changes", { event: "*", schema: "public", table: "scans" }, load)
+  .on("postgres_changes", { event: "*", schema: "public", table: "students" }, load)
+  .subscribe(st => { $("conn").textContent = st === "SUBSCRIBED" ? "realtime ✓" : st.toLowerCase(); });
+</script>
+</body>
+</html>
