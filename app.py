@@ -5,7 +5,15 @@ Cài thêm:   pip install -U ultralytics
 Chạy:       python app.py
 Lần đầu chạy, ultralytics tự tải trọng số yolo26n.pt.
 
-Biến môi trường tuỳ chọn (không đặt thì dùng mặc định):
+Biến môi trường:
+  CAM1_PASS, CAM2_PASS   mật khẩu 2 camera (BẮT BUỘC đặt — không còn ghi cứng trong code)
+  SEAT_API_KEY           khoá cho API công khai /api/public/seats (nhập trùng vào ô "Khoá API"
+                         ở tab Hệ thống trên web Vercel). Bỏ trống = không kiểm tra khoá.
+  CORS_ORIGINS           domain web được phép gọi API công khai, cách nhau bằng dấu phẩy
+                         (mặc định: https://diemdanhasanhv1.vercel.app)
+  WEB_USERNAME, WEB_PASSWORD, FLASK_SECRET_KEY   đăng nhập giao diện điều khiển
+
+Tuỳ chọn cho YOLO (không đặt thì dùng mặc định):
   YOLO_MODEL   yolo26n.pt | yolo26s.pt | yolo26m.pt ...   (có GPU thì nên dùng s/m)
   YOLO_IMGSZ   960        (tăng lên nếu hay sót người ở xa; giảm xuống nếu máy yếu)
   YOLO_CONF    0.30
@@ -19,6 +27,8 @@ import hmac
 import time
 import threading
 import queue
+import socket
+import random
 from collections import deque
 from datetime import datetime, timedelta
 from functools import wraps
@@ -36,28 +46,34 @@ from flask import (
     session, redirect, url_for, abort
 )
 from onvif import ONVIFCamera
+from zeep.transports import Transport
 
 # ==========================
 # CONFIG
 # ==========================
 # Mỗi camera: id (dùng trong URL), tên hiển thị, IP, user, password.
 # Nếu RTSP/ONVIF của camera dùng port/đường dẫn khác thì sửa rtsp_port, rtsp_path, onvif_port.
-# Khuyến nghị: đặt password trong biến môi trường CAM1_PASS / CAM2_PASS thay vì ghi cứng.
+# Mật khẩu lấy từ biến môi trường CAM1_PASS / CAM2_PASS (không ghi cứng vào code).
 CAMERAS_CONFIG = [
     {
         "id": "cam1", "name": "Camera 1",
         "ip": "192.168.0.51", "user": "admin",
-        "password": os.environ.get("CAM1_PASS", "ScMHLvRY"),
+        "password": os.environ.get("CAM1_PASS", ""),
         # /live/ch00_1 = luồng phụ (nhẹ), /live/ch00_0 = luồng chính (nét hơn, nặng hơn)
         "rtsp_port": 554, "rtsp_path": "/live/ch00_1", "onvif_port": 8899,
     },
     {
         "id": "cam2", "name": "Camera 2",
         "ip": "192.168.0.52", "user": "admin",
-        "password": os.environ.get("CAM2_PASS", "mdckiqrB"),
+        "password": os.environ.get("CAM2_PASS", ""),
         "rtsp_port": 554, "rtsp_path": "/live/ch00_1", "onvif_port": 8899,
     },
 ]
+
+for _cfg in CAMERAS_CONFIG:
+    if not _cfg["password"]:
+        print(f"[config] ⚠ Chưa đặt mật khẩu cho {_cfg['id']} — "
+              f"hãy đặt biến môi trường {_cfg['id'].upper()}_PASS rồi chạy lại")
 
 SPEED       = 0.5
 TARGET_FPS  = 20
@@ -76,14 +92,39 @@ os.makedirs(RECORD_DIR,   exist_ok=True)
 WEB_USERNAME = os.environ.get("WEB_USERNAME", "admin")
 WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "changeme123")
 
+# ---------- API CÔNG KHAI cho web điểm danh (Vercel) ----------
+SEAT_API_KEY = os.environ.get("SEAT_API_KEY", "")
+ALLOWED_ORIGINS = {
+    o.strip() for o in os.environ.get(
+        "CORS_ORIGINS", "https://diemdanhasanhv1.vercel.app").split(",") if o.strip()
+}
+
 _ENCODE_PARAMS  = [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_Q]
 _FRAME_INTERVAL = 1.0 / TARGET_FPS
+
+# ---------- ỔN ĐỊNH KẾT NỐI CAMERA ----------
+RTSP_OPEN_TIMEOUT_MS = 6000    # mở RTSP quá 6s không được thì bỏ
+RTSP_READ_TIMEOUT_MS = 6000    # đứng hình quá 6s thì coi là mất luồng
+RECONNECT_MIN_S      = 2.0     # chờ tối thiểu trước khi nối lại (để camera nhả phiên RTSP cũ)
+RECONNECT_MAX_S      = 30.0    # chờ tối đa khi camera liên tục không lên
+STABLE_AFTER_S       = 15.0    # luồng sống ≥ 15s mới coi là "ổn định" và reset thời gian chờ
+ONVIF_TIMEOUT_S      = 6       # timeout cho mọi lệnh ONVIF (trước đây là vô hạn)
+
+
+def _tcp_reachable(host, port, timeout=2.0):
+    """Kiểm tra nhanh camera có mở cổng không — rẻ hơn nhiều so với để ffmpeg treo 8s."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 # ---------- YOLO / CHỖ NGỒI ----------
 YOLO_MODEL   = os.environ.get("YOLO_MODEL", "yolo26n.pt")
 YOLO_IMGSZ   = int(os.environ.get("YOLO_IMGSZ", "960"))
 YOLO_CONF    = float(os.environ.get("YOLO_CONF", "0.30"))
 YOLO_DEVICE  = os.environ.get("YOLO_DEVICE") or None
+YOLO_THREADS = int(os.environ.get("YOLO_THREADS", max(1, (os.cpu_count() or 4) // 2)))
 
 DETECT_PAUSE    = 0.4    # nghỉ tối thiểu (giây) giữa 2 lần quét; mỗi lần quét 1 camera, lần lượt
 SIT_CONFIRM_S   = 3.0    # có người ở vị trí liên tục ≥ 3s mới tính là "đã ngồi" (tránh người đi ngang)
@@ -93,10 +134,6 @@ SEAT_RADIUS     = 0.11   # bán kính vùng ghế, tính theo chiều rộng khu
 
 SEATS_FILE  = os.path.join(BASE_DIR, "seats.json")        # vị trí ghế (sửa tay hoặc chỉnh trên web)
 EVENTS_FILE = os.path.join(BASE_DIR, "seat_events.csv")   # nhật ký ngồi/rời chỗ (mở bằng Excel được)
-
-# ---------- API CÔNG KHAI (chỉ đọc) CHO WEB ĐIỂM DANH RFID ----------
-SEAT_API_KEY = os.environ.get("SEAT_API_KEY", "")   # đặt → web phải gửi đúng khoá mới đọc được
-CORS_ORIGIN  = os.environ.get("CORS_ORIGIN", "*")   # nên đặt đúng domain web điểm danh, vd https://diemdanh.pages.dev
 
 # Sơ đồ lớp, thứ tự đúng như sơ đồ: mỗi dãy = [hàng 1 trái, hàng 1 phải, hàng 2 trái, hàng 2 phải]
 # x, y = vị trí ghế trên khung hình camera (0-1, gốc ở góc trên-trái, lấy theo ảnh bạn đã ghi tên).
@@ -128,6 +165,13 @@ DEFAULT_SEATS = [
 # CAMERA CLASS — mỗi camera có state, thread, PTZ riêng
 # ==========================
 class Camera:
+    """
+    3 luồng chạy độc lập cho mỗi camera:
+      - reader  : CHỈ đọc khung từ RTSP (không làm gì nặng) → socket luôn được rút cạn, ít rớt.
+      - process : zoom/resize/JPEG/ghi hình/phát ra web theo TARGET_FPS, lấy khung mới nhất.
+      - onvif   : giữ kết nối PTZ, tự nối lại khi camera khởi động lại / mạng chập chờn.
+    """
+
     def __init__(self, cfg):
         self.id   = cfg["id"]
         self.name = cfg["name"]
@@ -135,14 +179,16 @@ class Camera:
         self.user = cfg["user"]
         self.pwd  = cfg["password"]
         self.onvif_port = cfg.get("onvif_port", 8899)
+        self.rtsp_port  = cfg.get("rtsp_port", 554)
         # 0 = luồng chính (720p, nặng), 1 = luồng phụ (360p, nhẹ — nên dùng khi chạy 2 camera qua Wi-Fi)
         self.stream_index = cfg.get("stream_index", 1)
         # Nếu chưa khai báo rtsp_path thì chờ ONVIF báo đường dẫn đúng rồi mới kết nối video
         self.uri_ready = bool(cfg.get("rtsp_path"))
         self._born = time.monotonic()
+        self._uri_fetched = False
         # quote() để ký tự đặc biệt trong password không làm hỏng URL
         self.rtsp_url = (f"rtsp://{quote(self.user, safe='')}:{quote(self.pwd, safe='')}"
-                         f"@{self.ip}:{cfg.get('rtsp_port', 554)}{cfg.get('rtsp_path', '')}")
+                         f"@{self.ip}:{self.rtsp_port}{cfg.get('rtsp_path', '')}")
 
         # video state
         self.state_lock = threading.Lock()
@@ -154,8 +200,9 @@ class Camera:
         self.recording = False
         self.video_writer = None
 
-        self.cap_lock = threading.Lock()
+        # self.cap CHỈ được đụng bởi luồng reader. Nơi khác muốn nối lại thì gọi reconnect().
         self.cap = None
+        self._reconnect_req = threading.Event()
 
         self.raw_lock = threading.Lock()
         self.raw_frame = None
@@ -164,6 +211,9 @@ class Camera:
         self.det_lock = threading.Lock()
         self.det_frame = None
         self.det_time = 0.0
+        # Báo cho luồng process biết có khung mới
+        self.frame_cond = threading.Condition()
+        self.frame_seq = 0
         # True khi người dùng đã xoay PTZ → vị trí ghế có thể lệch, tạm dừng theo dõi
         self.view_moved = False
 
@@ -174,31 +224,58 @@ class Camera:
         self.ptz_ok = False
         self.ptz_svc = None
         self.token = None
+        self._ptz_err = 0
         self.ptz_lock = threading.Lock()
         self.ptz_vx = 0.0
         self.ptz_vy = 0.0
         self.ptz_event = threading.Event()
 
     def start(self):
-        threading.Thread(target=self._onvif_loop, daemon=True, name=f"{self.id}-onvif").start()
-        threading.Thread(target=self._ptz_worker, daemon=True, name=f"{self.id}-ptz").start()
-        threading.Thread(target=self._camera_loop, daemon=True, name=f"{self.id}-cam").start()
+        threading.Thread(target=self._onvif_loop,   daemon=True, name=f"{self.id}-onvif").start()
+        threading.Thread(target=self._ptz_worker,   daemon=True, name=f"{self.id}-ptz").start()
+        threading.Thread(target=self._camera_loop,  daemon=True, name=f"{self.id}-cam").start()
+        threading.Thread(target=self._process_loop, daemon=True, name=f"{self.id}-proc").start()
 
     # ---------- ONVIF ----------
+    def _make_onvif(self):
+        try:
+            tr = Transport(timeout=ONVIF_TIMEOUT_S, operation_timeout=ONVIF_TIMEOUT_S)
+            return ONVIFCamera(self.ip, self.onvif_port, self.user, self.pwd, transport=tr)
+        except TypeError:
+            # bản onvif-zeep cũ không có tham số transport
+            return ONVIFCamera(self.ip, self.onvif_port, self.user, self.pwd)
+
     def _onvif_loop(self):
-        # Thử lại đến khi kết nối được (camera có thể khởi động chậm)
-        while not self.ptz_ok:
+        """Chạy mãi: mất PTZ (ptz_ok=False) thì tự nối lại, không bỏ cuộc sau lần đầu."""
+        warned = False
+        while True:
+            if self.ptz_ok:
+                time.sleep(3)
+                continue
+            if not _tcp_reachable(self.ip, self.onvif_port):
+                if not warned:
+                    print(f"[{self.id}] ONVIF {self.ip}:{self.onvif_port} không phản hồi — "
+                          f"kiểm tra nguồn/Wi-Fi/IP camera. Sẽ tự thử lại…")
+                    warned = True
+                time.sleep(10)
+                continue
             try:
-                cam = ONVIFCamera(self.ip, self.onvif_port, self.user, self.pwd)
+                cam = self._make_onvif()
                 media = cam.create_media_service()
-                self.ptz_svc = cam.create_ptz_service()
+                ptz = cam.create_ptz_service()
                 profiles = media.GetProfiles()
+                self.ptz_svc = ptz
                 self.token = profiles[0].token
+                self._ptz_err = 0
                 self.ptz_ok = True
+                warned = False
                 print(f"[{self.id}] ONVIF PTZ connected")
-                self._fetch_stream_uri(media, profiles)
+                if not self._uri_fetched:
+                    self._fetch_stream_uri(media, profiles)
+                    self._uri_fetched = True
             except Exception as e:
-                print(f"[{self.id}] ONVIF không kết nối được: {e} — thử lại sau 10s")
+                print(f"[{self.id}] ONVIF không kết nối được: {type(e).__name__}: "
+                      f"{str(e)[:150]} — thử lại sau 10s")
                 time.sleep(10)
 
     def _fetch_stream_uri(self, media, profiles):
@@ -218,14 +295,20 @@ class Camera:
                         netloc = f"{quote(self.user, safe='')}:{quote(self.pwd, safe='')}@{self.ip}"
                         if u.port:
                             netloc += f":{u.port}"
-                        new_url = urlunparse((u.scheme, netloc, u.path, u.params, u.query, u.fragment))
-                        self.rtsp_url = new_url
+                        self.rtsp_url = urlunparse((u.scheme, netloc, u.path, u.params, u.query, u.fragment))
                         self.uri_ready = True
                         print(f"[{self.id}] Dùng RTSP từ ONVIF (profile {i})")
                 except Exception as e:
                     print(f"[{self.id}] GetStreamUri profile {i} lỗi: {e}")
         except Exception as e:
             print(f"[{self.id}] Không lấy được stream URI: {e}")
+
+    def _ptz_failed(self, what, e):
+        print(f"[{self.id}] PTZ {what} error: {e}")
+        self._ptz_err += 1
+        if self._ptz_err >= 3 and self.ptz_ok:
+            print(f"[{self.id}] PTZ lỗi liên tiếp — nối lại ONVIF")
+            self.ptz_ok = False          # _onvif_loop sẽ tự dựng lại kết nối
 
     def _ptz_worker(self):
         sent_vx = sent_vy = 0.0
@@ -248,8 +331,9 @@ class Camera:
                 if sent_vx != 0.0 or sent_vy != 0.0:
                     try:
                         self.ptz_svc.Stop({"ProfileToken": self.token})
+                        self._ptz_err = 0
                     except Exception as e:
-                        print(f"[{self.id}] PTZ Stop error: {e}")
+                        self._ptz_failed("Stop", e)
                     sent_vx = sent_vy = 0.0
                 continue
             try:
@@ -257,9 +341,10 @@ class Camera:
                 req.ProfileToken = self.token
                 req.Velocity = {"PanTilt": {"x": vx, "y": vy}}
                 self.ptz_svc.ContinuousMove(req)
+                self._ptz_err = 0
                 sent_vx, sent_vy = vx, vy
             except Exception as e:
-                print(f"[{self.id}] PTZ Move error: {e}")
+                self._ptz_failed("Move", e)
 
     def ptz_set(self, vx, vy):
         if vx != 0.0 or vy != 0.0:
@@ -294,74 +379,134 @@ class Camera:
         y1 = (h - nh) // 2
         return cv2.resize(img[y1:y1+nh, x1:x1+nw], (w, h))
 
+    def _set_connected(self, value):
+        with self.state_lock:
+            self.connected = value
+
+    def _drop_capture(self):
+        c, self.cap = self.cap, None
+        if c is not None:
+            try:
+                c.release()
+            except Exception:
+                pass
+
+    def _sleep(self, seconds):
+        """Ngủ có jitter, nhưng thức ngay nếu người dùng bấm 'Kết nối lại'."""
+        return self._reconnect_req.wait(seconds * random.uniform(0.8, 1.25))
+
     def _camera_loop(self):
+        """Luồng READER: chỉ mở/đọc/nối lại RTSP. Không làm việc nặng ở đây."""
+        backoff = RECONNECT_MIN_S
+        fails = 0
+        up_since = None
         while True:
             if not self.uri_ready and time.monotonic() - self._born < 60:
                 time.sleep(0.5)   # chờ ONVIF (tối đa 60s) trả đường dẫn RTSP
                 continue
-            with self.cap_lock:
-                need = (self.cap is None or not self.cap.isOpened())
-            if need:
-                with self.state_lock:
-                    self.connected = False
+
+            if self._reconnect_req.is_set():          # người dùng bấm "Kết nối lại"
+                self._reconnect_req.clear()
+                self._drop_capture()
+                self._set_connected(False)
+                backoff, fails, up_since = RECONNECT_MIN_S, 0, None
+
+            # ----- chưa có kết nối: mở mới -----
+            if self.cap is None:
+                self._set_connected(False)
+                if not _tcp_reachable(self.ip, self.rtsp_port):
+                    print(f"[{self.id}] {self.ip}:{self.rtsp_port} không phản hồi "
+                          f"(mất nguồn/Wi-Fi?) — thử lại sau ~{backoff:.0f}s")
+                    self._sleep(backoff)
+                    backoff = min(backoff * 2, RECONNECT_MAX_S)
+                    continue
                 print(f"[{self.id}] Connecting RTSP {self.ip}…")
-                # Timeout ngắn: camera không trả lời thì bỏ sau 8s thay vì treo 30s
                 c = cv2.VideoCapture(
                     self.rtsp_url, cv2.CAP_FFMPEG,
-                    [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000,
-                     cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000])
-                with self.cap_lock:
-                    self.cap = c
+                    [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RTSP_OPEN_TIMEOUT_MS,
+                     cv2.CAP_PROP_READ_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MS])
                 if not c.isOpened():
-                    time.sleep(3)
-                continue
-
-            # Đọc liên tục từng khung (không throttle) để không bị dồn hàng đợi
-            with self.cap_lock:
-                if self.cap is None:
+                    c.release()
+                    print(f"[{self.id}] Mở RTSP thất bại — thử lại sau ~{backoff:.0f}s")
+                    self._sleep(backoff)
+                    backoff = min(backoff * 2, RECONNECT_MAX_S)
                     continue
-                ok, img = self.cap.read()
-            if not ok or img is None:
-                self._fail_count = getattr(self, "_fail_count", 0) + 1
-                if self._fail_count >= 5:   # vài khung lỗi lẻ tẻ thì bỏ qua, chỉ nối lại khi lỗi liên tục
-                    print(f"[{self.id}] Mất luồng – nối lại sau 3s…")
-                    self._fail_count = 0
-                    with self.state_lock:
-                        self.connected = False
-                    with self.cap_lock:
-                        if self.cap: self.cap.release()
-                        self.cap = None
-                    time.sleep(3)   # chờ camera giải phóng phiên cũ
+                self.cap = c
+                fails = 0
+                up_since = time.monotonic()
+                print(f"[{self.id}] RTSP đã mở")
                 continue
-            self._fail_count = 0
 
-            # Lưu khung gốc (chưa zoom) cho YOLO
-            with self.det_lock:
-                self.det_frame, self.det_time = img, time.time()
+            # ----- đang kết nối: đọc khung -----
+            t0 = time.monotonic()
+            try:
+                ok, img = self.cap.read()
+            except Exception as e:
+                print(f"[{self.id}] cap.read lỗi: {e}")
+                ok, img = False, None
+            dt = time.monotonic() - t0
 
+            if not ok or img is None:
+                fails += 1
+                # đọc treo ≥ 2s (đứng hình) → nối lại ngay; lỗi lẻ tẻ nhanh thì cho phép tối đa 5 lần
+                if dt > 2.0 or fails >= 5:
+                    stable = up_since is not None and (time.monotonic() - up_since) >= STABLE_AFTER_S
+                    backoff = RECONNECT_MIN_S if stable else min(backoff * 2, RECONNECT_MAX_S)
+                    print(f"[{self.id}] Mất luồng – nối lại sau ~{backoff:.0f}s…")
+                    self._drop_capture()
+                    self._set_connected(False)
+                    fails, up_since = 0, None
+                    self._sleep(backoff)   # cho camera thời gian nhả phiên RTSP cũ
+                continue
+            fails = 0
+
+            now = time.time()
+            with self.det_lock:                       # khung gốc (chưa zoom) cho YOLO
+                self.det_frame, self.det_time = img, now
             with self.state_lock:
                 self.connected = True
-                self.last_frame_time = time.time()
-                self.frame_timestamps.append(self.last_frame_time)
-                zl, rec, vw = self.zoom_level, self.recording, self.video_writer
+                self.last_frame_time = now
+                self.frame_timestamps.append(now)
+            with self.frame_cond:                     # đánh thức luồng process
+                self.frame_seq += 1
+                self.frame_cond.notify_all()
 
-            img = self._apply_zoom(img, zl)
-            if RESIZE_TO:
-                img = cv2.resize(img, RESIZE_TO, interpolation=cv2.INTER_LINEAR)
+    def _process_loop(self):
+        """Luồng PROCESS: lấy khung mới nhất, zoom/resize/ghi hình/JPEG, tối đa TARGET_FPS."""
+        last_seq = 0
+        last_sent = 0.0
+        while True:
+            with self.frame_cond:
+                self.frame_cond.wait_for(lambda: self.frame_seq != last_seq, timeout=1.0)
+                seq = self.frame_seq
+            if seq == last_seq:
+                continue
+            last_seq = seq
 
-            with self.raw_lock:
-                self.raw_frame = img
-
-            if rec and vw is not None:
-                vw.write(img)
-
-            # Chỉ gửi ra web tối đa TARGET_FPS khung/giây (vẫn đọc mọi khung từ camera)
             now = time.monotonic()
-            if now - getattr(self, "_last_sent", 0.0) >= _FRAME_INTERVAL:
-                self._last_sent = now
+            if now - last_sent < _FRAME_INTERVAL:
+                continue
+            last_sent = now
+
+            try:
+                img, _ = self.get_det_frame()
+                if img is None:
+                    continue
+                with self.state_lock:
+                    zl, rec, vw = self.zoom_level, self.recording, self.video_writer
+                img = self._apply_zoom(img, zl)
+                if RESIZE_TO:
+                    img = cv2.resize(img, RESIZE_TO, interpolation=cv2.INTER_LINEAR)
+                with self.raw_lock:
+                    self.raw_frame = img
+                if rec and vw is not None:
+                    vw.write(img)
                 ret, buf = cv2.imencode(".jpg", img, _ENCODE_PARAMS)
                 if ret:
                     self._broadcast(buf.tobytes())
+            except Exception as e:
+                print(f"[{self.id}] Lỗi xử lý khung: {e}")
+                time.sleep(0.2)
 
     def generate(self):
         q = queue.Queue(maxsize=3)
@@ -380,9 +525,8 @@ class Camera:
                     self.clients.remove(q)
 
     def reconnect(self):
-        with self.cap_lock:
-            if self.cap: self.cap.release()
-            self.cap = None
+        """Gọi từ web: chỉ đặt cờ, luồng reader tự nối lại (không chặn request Flask)."""
+        self._reconnect_req.set()
 
     def get_frame(self):
         with self.raw_lock:
@@ -490,6 +634,8 @@ class SeatMonitor:
     def _run(self):
         try:
             from ultralytics import YOLO
+            import torch
+            torch.set_num_threads(YOLO_THREADS)
             print(f"[seats] Đang tải {YOLO_MODEL}…")
             self.model = YOLO(YOLO_MODEL)
             # chạy thử 1 lần cho nóng máy (lần dự đoán đầu thường chậm)
@@ -598,7 +744,7 @@ class SeatMonitor:
             print(f"[seat] Không ghi được {EVENTS_FILE}: {e}")
 
     # ---------- dữ liệu cho web ----------
-    def snapshot(self):
+    def snapshot(self, with_people=True):
         with self.lock:
             seats = []
             for s in self.seats:
@@ -612,7 +758,8 @@ class SeatMonitor:
                 })
             cams = {
                 cid: {"mode": mode,
-                      "people": [[round(v, 4) for v in p] for p in self.people[cid]]}
+                      "people": ([[round(v, 4) for v in p] for p in self.people[cid]]
+                                 if with_people else [])}
                 for cid, mode in self.cam_mode.items()
             }
             return {
@@ -1429,7 +1576,7 @@ def stop_route(cid):
 
 
 # ==========================
-# SEATS API
+# SEATS API (giao diện điều khiển — cần đăng nhập)
 # ==========================
 @app.route("/api/seats")
 @login_required
@@ -1458,36 +1605,40 @@ def seats_ack(cid):
 
 
 # ==========================
-# API CÔNG KHAI (chỉ đọc) — web điểm danh RFID gọi vào đây qua Cloudflare
-# Không dùng đăng nhập; bảo vệ bằng SEAT_API_KEY (nếu có đặt). Chỉ trả trạng thái ghế, không có ảnh/toạ độ.
+# PUBLIC API cho web điểm danh (Vercel) — có CORS + khoá API
 # ==========================
 @app.after_request
-def _cors(resp):
-    if request.path.startswith("/api/public/"):
-        resp.headers["Access-Control-Allow-Origin"] = CORS_ORIGIN
-        resp.headers["Access-Control-Allow-Headers"] = "X-API-Key, Content-Type"
+def add_cors(resp):
+    """Chỉ cho phép các domain trong ALLOWED_ORIGINS gọi /api/public/*.
+    Gắn cho mọi phản hồi (kể cả 401/404) để trình duyệt đọc được mã lỗi thật."""
+    origin = request.headers.get("Origin", "")
+    if request.path.startswith("/api/public/") and origin in ALLOWED_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Vary"] = "Origin"
         resp.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
         resp.headers["Access-Control-Max-Age"] = "600"
-        resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
-@app.route("/api/public/seats")
+@app.route("/api/public/seats", methods=["GET", "OPTIONS"])
 def public_seats():
+    if request.method == "OPTIONS":          # preflight
+        return "", 204
     if SEAT_API_KEY:
-        sent = request.headers.get("X-API-Key") or request.args.get("key", "")
+        sent = request.args.get("key", "")
+        # encode() để compare_digest không lỗi khi khoá có ký tự tiếng Việt
         if not hmac.compare_digest(sent.encode("utf-8"), SEAT_API_KEY.encode("utf-8")):
-            return jsonify({"ok": False, "message": "Sai khoá API"}), 401
-    snap = SEAT_MON.snapshot()
-    return jsonify({
-        "ok": True,
-        "server_time": datetime.now().isoformat(timespec="seconds"),
+            return jsonify({"status": "error", "message": "Sai khoá API"}), 401
+    snap = SEAT_MON.snapshot(with_people=False)
+    resp = jsonify({
         "model_ready": snap["model"]["ready"],
         "model_error": snap["model"]["error"],
-        "cams": {cid: c["mode"] for cid, c in snap["cams"].items()},   # ok | offline | moved
-        "seats": [{k: s[k] for k in ("id", "name", "day", "cam", "status", "seated_at")}
-                  for s in snap["seats"]],
+        "cams": {cid: c["mode"] for cid, c in snap["cams"].items()},   # "ok" | "offline" | "moved"
+        "seats": snap["seats"],
     })
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 # ==========================
@@ -1536,6 +1687,9 @@ def delete_recording(filename):
 # MAIN
 # ==========================
 if __name__ == "__main__":
+    if not SEAT_API_KEY:
+        print("[config] ⚠ SEAT_API_KEY chưa đặt — /api/public/seats đang mở cho bất kỳ ai biết địa chỉ tunnel")
+    print(f"[config] CORS cho phép: {', '.join(sorted(ALLOWED_ORIGINS)) or '(không có)'}")
     try:
         from waitress import serve
         print("[SERVER] Chạy với waitress trên port 5000…")
