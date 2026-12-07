@@ -18,6 +18,11 @@ Tuỳ chọn cho YOLO (không đặt thì dùng mặc định):
   YOLO_IMGSZ   960        (tăng lên nếu hay sót người ở xa; giảm xuống nếu máy yếu)
   YOLO_CONF    0.30
   YOLO_DEVICE  cpu | 0   (0 = GPU đầu tiên; bỏ trống = tự chọn)
+
+Đánh giá độ chính xác nhận diện người:
+  Trang /eval (nút "📊 Đánh giá YOLO"): chấm theo ghế, đếm người, độ trễ, và theo khung người (IoU)
+  Dữ liệu lưu trong thư mục eval/  (detect_log.csv, ground_truth.csv, samples/)
+  python app.py --eval-boxes [--iou 0.5]   in kết quả chấm theo khung rồi thoát (không mở camera)
 """
 import os
 import csv
@@ -134,6 +139,169 @@ SEAT_RADIUS     = 0.11   # bán kính vùng ghế, tính theo chiều rộng khu
 
 SEATS_FILE  = os.path.join(BASE_DIR, "seats.json")        # vị trí ghế (sửa tay hoặc chỉnh trên web)
 EVENTS_FILE = os.path.join(BASE_DIR, "seat_events.csv")   # nhật ký ngồi/rời chỗ (mở bằng Excel được)
+
+# ---------- ĐẾM NGƯỜI (đếm mọi người YOLO thấy, KHÔNG cần ngồi đúng ghế) ----------
+# Vẫn đếm khi camera bị xoay (chỉ phần chỗ ngồi tạm dừng). Camera mất kết nối → không đếm.
+COUNT_SMOOTH_N    = 5      # lấy trung vị 5 lần quét gần nhất (~4s) để số không nhảy theo từng khung
+COUNT_LOG_FILE    = os.path.join(BASE_DIR, "people_count.csv")   # số người theo thời gian (mở bằng Excel)
+COUNT_LOG_EVERY_S = int(os.environ.get("COUNT_LOG_EVERY_S", "60"))  # mỗi 60s ghi 1 dòng; 0 = tắt
+
+# ---------- ĐÁNH GIÁ ĐỘ CHÍNH XÁC NHẬN DIỆN NGƯỜI ----------
+# Trang /eval: chụp 1 khung → bạn đánh dấu ghế nào THỰC TẾ có người + đếm số người thật
+# → so với kết quả YOLO của đúng khung đó → tính Precision / Recall / F1.
+EVAL_DIR        = os.path.join(BASE_DIR, "eval")
+DETECT_LOG_FILE = os.path.join(EVAL_DIR, "detect_log.csv")    # mỗi lần quét: thời gian suy luận, số người, confidence
+TRUTH_LOG_FILE  = os.path.join(EVAL_DIR, "ground_truth.csv")  # mỗi lần bạn ghi nhận thực tế trên trang /eval
+SAMPLE_IMG_DIR  = os.path.join(EVAL_DIR, "samples", "images") # ảnh gốc của các lần đánh giá
+SAMPLE_PRED_DIR = os.path.join(EVAL_DIR, "samples", "pred")   # khung YOLO dự đoán (định dạng YOLO + conf)
+SAMPLE_LBL_DIR  = os.path.join(EVAL_DIR, "samples", "labels") # BẠN tự vẽ nhãn vào đây (CVAT/labelImg) để chấm theo khung
+for _d in (SAMPLE_IMG_DIR, SAMPLE_PRED_DIR, SAMPLE_LBL_DIR):
+    os.makedirs(_d, exist_ok=True)
+
+DETECT_LOG_HEADER = ["Thời gian", "Camera", "Suy luận (ms)", "Tuổi khung (ms)",
+                     "Số người", "Conf TB", "Conf thấp nhất", "Ghế có người (tức thời)"]
+TRUTH_LOG_HEADER  = ["Thời gian", "Mã lần", "Camera", "Ghế", "Tên", "Thực tế",
+                     "YOLO tức thời", "Đã xác nhận (3s)", "Số người thực tế", "Số người YOLO"]
+
+
+def _append_csv(path, header, rows):
+    try:
+        new = not os.path.exists(path)
+        with open(path, "a", newline="", encoding="utf-8-sig") as f:
+            wr = csv.writer(f)
+            if new:
+                wr.writerow(header)
+            wr.writerows(rows)
+    except Exception as e:
+        print(f"[eval] Không ghi được {path}: {e}")
+
+
+def _prf(pairs):
+    """pairs = [(thực tế, dự đoán)] dạng bool → TP/FP/FN/TN + các chỉ số."""
+    tp = sum(1 for t, p in pairs if t and p)
+    fp = sum(1 for t, p in pairs if not t and p)
+    fn = sum(1 for t, p in pairs if t and not p)
+    tn = sum(1 for t, p in pairs if not t and not p)
+    pr = tp / (tp + fp) if tp + fp else None
+    rc = tp / (tp + fn) if tp + fn else None
+    f1 = 2 * pr * rc / (pr + rc) if pr and rc else None
+    acc = (tp + tn) / len(pairs) if pairs else None
+    r = lambda v: None if v is None else round(v, 4)
+    return {"n": len(pairs), "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+            "precision": r(pr), "recall": r(rc), "f1": r(f1), "accuracy": r(acc)}
+
+
+# ---------- CHẤM THEO TỪNG KHUNG NGƯỜI (IoU) ----------
+# Cần nhãn thật do bạn vẽ: eval/samples/labels/<tên ảnh>.txt, định dạng YOLO "0 cx cy w h" (0-1).
+# Vẽ bằng CVAT / Label Studio / labelImg trên ảnh trong eval/samples/images, xuất "YOLO format".
+# Ảnh không có người → tạo file .txt rỗng.
+# Xem kết quả: trang /eval (bảng "Theo khung người"), hoặc chạy:  python app.py --eval-boxes [--iou 0.5]
+def _read_yolo_boxes(path, with_conf):
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            p = line.split()
+            if len(p) < 5 or p[0] != "0":           # chỉ lớp 0 = person
+                continue
+            cx, cy, w, h = map(float, p[1:5])
+            box = [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]
+            if with_conf:
+                box.append(float(p[5]) if len(p) > 5 else 1.0)
+            out.append(box)
+    return out
+
+
+def _iou(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def evaluate_boxes(iou_thr=0.5):
+    """So khung YOLO (samples/pred) với nhãn thật (samples/labels) → P/R/F1/AP + quét ngưỡng conf."""
+    names = sorted(f[:-4] for f in os.listdir(SAMPLE_LBL_DIR) if f.endswith(".txt"))
+    if not names:
+        return None
+    dets, n_gt, per_img = [], 0, []
+    for n in names:
+        gts = _read_yolo_boxes(os.path.join(SAMPLE_LBL_DIR, n + ".txt"), False)
+        preds = _read_yolo_boxes(os.path.join(SAMPLE_PRED_DIR, n + ".txt"), True)
+        used, img_tp = set(), 0
+        for p in sorted(preds, key=lambda b: -b[4]):          # ghép tham lam theo conf giảm dần
+            best, bj = 0.0, -1
+            for j, g in enumerate(gts):
+                if j not in used:
+                    v = _iou(p, g)
+                    if v > best:
+                        best, bj = v, j
+            ok = best >= iou_thr
+            if ok:
+                used.add(bj)
+                img_tp += 1
+            dets.append((p[4], ok))
+        n_gt += len(gts)
+        per_img.append({"image": n, "gt": len(gts), "pred": len(preds), "tp": img_tp,
+                        "fp": len(preds) - img_tp, "fn": len(gts) - img_tp})
+
+    tp = sum(ok for _, ok in dets)
+    fp, fn = len(dets) - tp, n_gt - tp
+    pr = tp / (tp + fp) if tp + fp else 0.0
+    rc = tp / n_gt if n_gt else 0.0
+    f1 = 2 * pr * rc / (pr + rc) if pr + rc else 0.0
+
+    # AP nội suy mọi điểm (kiểu VOC/COCO). Chỉ có các khung conf ≥ YOLO_CONF nên AP có thể thấp hơn chuẩn.
+    det = sorted(dets, key=lambda x: -x[0])
+    ctp = np.cumsum([ok for _, ok in det]) if det else np.zeros(0)
+    cfp = np.cumsum([not ok for _, ok in det]) if det else np.zeros(0)
+    mrec = np.concatenate([[0], ctp / max(n_gt, 1), [1]])
+    mpre = np.concatenate([[1], ctp / np.maximum(ctp + cfp, 1), [0]])
+    for i in range(len(mpre) - 2, -1, -1):
+        mpre[i] = max(mpre[i], mpre[i + 1])
+    idx = np.where(mrec[1:] != mrec[:-1])[0]
+    ap = float(np.sum((mrec[idx + 1] - mrec[idx]) * mpre[idx + 1]))
+
+    sweep = []
+    for t in np.arange(0.25, 0.81, 0.05):
+        sel = [ok for c, ok in dets if c >= t]
+        t_tp = sum(sel)
+        p = t_tp / len(sel) if sel else 0.0
+        r = t_tp / n_gt if n_gt else 0.0
+        sweep.append({"conf": round(float(t), 2), "precision": round(p, 4), "recall": round(r, 4),
+                      "f1": round(2 * p * r / (p + r), 4) if p + r else 0.0})
+    return {"iou": iou_thr, "images": len(names), "gt": n_gt, "pred": len(dets),
+            "tp": tp, "fp": fp, "fn": fn, "precision": round(pr, 4), "recall": round(rc, 4),
+            "f1": round(f1, 4), "ap": round(ap, 4), "sweep": sweep, "per_image": per_img}
+
+
+def _eval_boxes_cli():
+    """python app.py --eval-boxes [--iou 0.5] — in kết quả rồi thoát, KHÔNG mở camera."""
+    import sys
+    thr = 0.5
+    if "--iou" in sys.argv:
+        thr = float(sys.argv[sys.argv.index("--iou") + 1])
+    r = evaluate_boxes(thr)
+    if r is None:
+        print(f"Chưa có nhãn nào trong {SAMPLE_LBL_DIR}. Hãy vẽ nhãn cho ảnh trong {SAMPLE_IMG_DIR} trước.")
+        sys.exit(0)
+    print(f"Số ảnh: {r['images']}   Người thật: {r['gt']}   YOLO dự đoán: {r['pred']}   IoU ≥ {thr}")
+    print(f"TP={r['tp']}  FP={r['fp']}  FN={r['fn']}")
+    print(f"Precision = {r['precision']:.2%}   Recall = {r['recall']:.2%}   "
+          f"F1 = {r['f1']:.2%}   AP@{thr:.2f} = {r['ap']:.2%}")
+    print("(AP chỉ tính trên các khung có conf ≥ YOLO_CONF lúc chạy, nên có thể thấp hơn AP chuẩn.)\n")
+    print(f"{'conf':>6} {'P':>8} {'R':>8} {'F1':>8}")
+    for s in r["sweep"]:
+        print(f"{s['conf']:6.2f} {s['precision']:8.2%} {s['recall']:8.2%} {s['f1']:8.2%}")
+    out = os.path.join(EVAL_DIR, "box_eval_per_image.csv")
+    with open(out, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["Ảnh", "Người thật", "YOLO", "TP", "FP", "FN"])
+        w.writerows([[x["image"], x["gt"], x["pred"], x["tp"], x["fp"], x["fn"]] for x in r["per_image"]])
+    print(f"\nChi tiết từng ảnh: {out}")
+    sys.exit(0)
 
 # Sơ đồ lớp, thứ tự đúng như sơ đồ: mỗi dãy = [hàng 1 trái, hàng 1 phải, hàng 2 trái, hàng 2 phải]
 # x, y = vị trí ghế trên khung hình camera (0-1, gốc ở góc trên-trái, lấy theo ảnh bạn đã ghi tên).
@@ -557,6 +725,10 @@ class Camera:
         }
 
 
+import sys as _sys
+if "--eval-boxes" in _sys.argv:        # chỉ chấm điểm rồi thoát, không mở camera / YOLO
+    _eval_boxes_cli()
+
 CAMERAS = {c["id"]: Camera(c) for c in CAMERAS_CONFIG}
 for _c in CAMERAS.values():
     _c.start()
@@ -589,6 +761,17 @@ class SeatMonitor:
         self.people = {cid: [] for cid in cameras}            # khung người gần nhất (toạ độ 0-1)
         self.model = None
         self.model_error = None
+        # --- đánh giá ---
+        self.raw_hit = {cid: set() for cid in cameras}       # ghế có người ở lần quét gần nhất (CHƯA qua 3s xác nhận)
+        self.last_det = {cid: None for cid in cameras}       # (khung, people, thời điểm) của lần quét gần nhất
+        self.frozen = {}                                     # cid -> khung đã "chụp" để chấm điểm
+        self.infer_ms = deque(maxlen=1000)                   # thời gian suy luận YOLO gần đây
+        self.cycle_s = {cid: deque(maxlen=200) for cid in cameras}   # khoảng cách giữa 2 lần quét 1 camera
+        self._last_scan = {cid: None for cid in cameras}
+        # --- đếm người ---
+        self.count_hist = {cid: deque(maxlen=COUNT_SMOOTH_N) for cid in cameras}
+        self.peak = {"day": None, "total": 0, "at": None}   # đông nhất trong ngày
+        self._count_log_t = time.monotonic()
 
     # ---------- cấu hình ghế ----------
     @staticmethod
@@ -663,12 +846,13 @@ class SeatMonitor:
         if frame is None or time.time() - ts > 3.0:
             self._set_mode(cam.id, "offline")
             return
-        if cam.view_moved:
-            self._set_mode(cam.id, "moved")
-            return
+        moved = cam.view_moved     # bị xoay: vẫn chạy YOLO để ĐẾM NGƯỜI, chỉ dừng phần chỗ ngồi
 
+        t_inf = time.perf_counter()
         res = self.model.predict(frame, classes=[0], conf=YOLO_CONF, imgsz=YOLO_IMGSZ,
                                  device=YOLO_DEVICE, verbose=False)[0]
+        infer_ms = (time.perf_counter() - t_inf) * 1000
+        age_ms = (time.time() - ts) * 1000          # khung đã "cũ" bao lâu khi YOLO xong
         h, w = frame.shape[:2]
         people = []
         if res.boxes is not None and len(res.boxes):
@@ -676,12 +860,192 @@ class SeatMonitor:
             conf = res.boxes.conf.cpu().numpy()
             for (x1, y1, x2, y2), c in zip(xyxy, conf):
                 people.append((float(x1) / w, float(y1) / h, float(x2) / w, float(y2) / h, float(c)))
-        self._update(cam.id, people, h / w, time.monotonic())
+        if moved:
+            self._set_mode(cam.id, "moved")          # ghế → "không rõ"
+            with self.lock:
+                self.people[cam.id] = people         # nhưng vẫn giữ khung người để đếm/hiển thị
+        else:
+            self._update(cam.id, people, h / w, time.monotonic())
+        self._count(cam.id, len(people))
+        self._after_detect(cam.id, frame, people, infer_ms, age_ms + infer_ms)
+
+    # ---------- đếm người ----------
+    def _smoothed(self, cid):
+        h = self.count_hist[cid]
+        return sorted(h)[len(h) // 2] if h else None     # trung vị → bỏ qua YOLO nháy 1-2 khung
+
+    def _counts(self):
+        """(số người từng camera, tổng). Gọi khi đang giữ self.lock."""
+        per = {cid: self._smoothed(cid) for cid in self.cams}
+        vals = [v for v in per.values() if v is not None]
+        return per, (sum(vals) if vals else None)
+
+    def _count(self, cid, n):
+        now = datetime.now()
+        with self.lock:
+            self.count_hist[cid].append(n)
+            per, total = self._counts()
+            if self.peak["day"] != now.date():
+                self.peak = {"day": now.date(), "total": 0, "at": None}
+            if total is not None and total > self.peak["total"]:
+                self.peak["total"], self.peak["at"] = total, now.strftime("%H:%M:%S")
+        if COUNT_LOG_EVERY_S > 0 and time.monotonic() - self._count_log_t >= COUNT_LOG_EVERY_S:
+            self._count_log_t = time.monotonic()
+            _append_csv(COUNT_LOG_FILE,
+                        ["Thời gian"] + [c.name for c in self.cams.values()] + ["Tổng"],
+                        [[now.strftime("%Y-%m-%d %H:%M:%S")]
+                         + ["" if per[c] is None else per[c] for c in self.cams]
+                         + ["" if total is None else total]])
+
+    # ---------- đánh giá: ghi log mỗi lần quét ----------
+    def _after_detect(self, cid, frame, people, infer_ms, age_ms):
+        now_m = time.monotonic()
+        if self._last_scan[cid] is not None:
+            self.cycle_s[cid].append(now_m - self._last_scan[cid])
+        self._last_scan[cid] = now_m
+        self.infer_ms.append(infer_ms)
+        with self.lock:
+            self.last_det[cid] = (frame, list(people), time.time())
+            hit = sorted(self.raw_hit[cid])
+        confs = [p[4] for p in people]
+        _append_csv(DETECT_LOG_FILE, DETECT_LOG_HEADER, [[
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], cid,
+            round(infer_ms, 1), round(age_ms, 1), len(people),
+            round(sum(confs) / len(confs), 3) if confs else "",
+            round(min(confs), 3) if confs else "",
+            " ".join(hit),
+        ]])
+
+    def freeze(self, cid):
+        """Chụp lại khung + kết quả YOLO hiện tại để người dùng chấm đúng/sai trên CHÍNH khung đó."""
+        with self.lock:
+            if self.cam_mode.get(cid) != "ok" or self.last_det.get(cid) is None:
+                return None
+            frame, people, t = self.last_det[cid]
+            seats = [s for s in self.seats if s["cam"] == cid]
+            fz = {
+                "id": f"{cid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')[:-3]}",
+                "cid": cid, "frame": frame, "people": people, "t": t,
+                "raw": set(self.raw_hit[cid]),
+                "confirmed": {s["id"] for s in seats if self.state[s["id"]]["status"] == "seated"},
+                "seats": [{"id": s["id"], "num": i + 1, "name": s["name"], "x": s["x"], "y": s["y"],
+                           "r": float(s.get("r", SEAT_RADIUS))} for i, s in enumerate(seats)],
+            }
+            self.frozen[cid] = fz
+        return fz
+
+    def draw_frozen(self, cid, show_boxes):
+        fz = self.frozen.get(cid)
+        if fz is None:
+            return None
+        img = fz["frame"].copy()
+        h, w = img.shape[:2]
+        for s in fz["seats"]:
+            cx, cy = int(s["x"] * w), int(s["y"] * h)
+            cv2.circle(img, (cx, cy), int(s["r"] * w), (0, 200, 255), 1, cv2.LINE_AA)
+            cv2.putText(img, str(s["num"]), (cx - 7, cy + 7), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(img, str(s["num"]), (cx - 7, cy + 7), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7, (0, 230, 255), 2, cv2.LINE_AA)
+        if show_boxes:
+            for x1, y1, x2, y2, c in fz["people"]:
+                p1, p2 = (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h))
+                cv2.rectangle(img, p1, p2, (80, 220, 80), 2)
+                cv2.putText(img, f"{c:.2f}", (p1[0], max(12, p1[1] - 4)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 220, 80), 1, cv2.LINE_AA)
+        return img
+
+    def record_truth(self, cid, freeze_id, occupied, people_true):
+        """So sánh thực tế (người dùng nhập) với YOLO trên khung đã chụp, ghi vào ground_truth.csv."""
+        fz = self.frozen.get(cid)
+        if fz is None or fz["id"] != freeze_id:
+            raise ValueError("Khung đã hết hạn — hãy chụp lại")
+        occupied = {str(x) for x in occupied}
+        ts = datetime.fromtimestamp(fz["t"]).strftime("%Y-%m-%d %H:%M:%S")
+        n_det = len(fz["people"])
+        rows, wrong = [], []
+        for s in fz["seats"]:
+            t, r, c = s["id"] in occupied, s["id"] in fz["raw"], s["id"] in fz["confirmed"]
+            rows.append([ts, fz["id"], cid, s["id"], s["name"], int(t), int(r), int(c),
+                         people_true, n_det])
+            if t != r:
+                wrong.append({"num": s["num"], "name": s["name"],
+                              "kind": "Bỏ sót (FN)" if t else "Báo nhầm (FP)"})
+        _append_csv(TRUTH_LOG_FILE, TRUTH_LOG_HEADER, rows)
+
+        # Lưu ảnh + dự đoán để sau này vẽ nhãn khung người và chấm theo IoU (eval_boxes.py)
+        try:
+            cv2.imwrite(os.path.join(SAMPLE_IMG_DIR, fz["id"] + ".jpg"), fz["frame"],
+                        [cv2.IMWRITE_JPEG_QUALITY, 95])
+            with open(os.path.join(SAMPLE_PRED_DIR, fz["id"] + ".txt"), "w") as f:
+                for x1, y1, x2, y2, c in fz["people"]:
+                    f.write(f"0 {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} "
+                            f"{x2 - x1:.6f} {y2 - y1:.6f} {c:.4f}\n")
+        except Exception as e:
+            print(f"[eval] Không lưu được ảnh mẫu: {e}")
+        self.frozen.pop(cid, None)
+        return {"people_true": people_true, "people_yolo": n_det, "wrong": wrong}
+
+    def eval_report(self):
+        rows = []
+        if os.path.exists(TRUTH_LOG_FILE):
+            with open(TRUTH_LOG_FILE, encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+        H = TRUTH_LOG_HEADER
+        b = lambda r, k: r[k] == "1"
+        raw = [(b(r, H[5]), b(r, H[6])) for r in rows]
+        conf = [(b(r, H[5]), b(r, H[7])) for r in rows]
+        per_cam = {}
+        for r in rows:
+            per_cam.setdefault(r[H[2]], []).append((b(r, H[5]), b(r, H[6])))
+
+        # Đếm người theo từng lần chụp (mỗi lần có nhiều dòng ghế, chỉ lấy 1)
+        snaps = {}
+        for r in rows:
+            snaps[r[H[1]]] = (int(r[H[8]]), int(r[H[9]]))
+        tp = sum(min(t, d) for t, d in snaps.values())
+        fp = sum(max(d - t, 0) for t, d in snaps.values())
+        fn = sum(max(t - d, 0) for t, d in snaps.values())
+        pr = tp / (tp + fp) if tp + fp else None
+        rc = tp / (tp + fn) if tp + fn else None
+        counting = {
+            "snapshots": len(snaps), "people_true": sum(t for t, _ in snaps.values()),
+            "people_yolo": sum(d for _, d in snaps.values()), "tp": tp, "fp": fp, "fn": fn,
+            "precision": None if pr is None else round(pr, 4),
+            "recall": None if rc is None else round(rc, 4),
+            "f1": round(2 * pr * rc / (pr + rc), 4) if pr and rc else None,
+            "mae": round(sum(abs(t - d) for t, d in snaps.values()) / len(snaps), 3) if snaps else None,
+            "exact_match": round(sum(t == d for t, d in snaps.values()) / len(snaps), 4) if snaps else None,
+        }
+
+        def stats(vals, scale=1.0):
+            if not vals:
+                return None
+            a = np.array(vals, dtype=float) * scale
+            return {"n": len(a), "mean": round(float(a.mean()), 1),
+                    "p50": round(float(np.percentile(a, 50)), 1),
+                    "p95": round(float(np.percentile(a, 95)), 1), "max": round(float(a.max()), 1)}
+
+        return {
+            "seat_instant": _prf(raw), "seat_confirmed": _prf(conf),
+            "seat_instant_per_cam": {k: _prf(v) for k, v in per_cam.items()},
+            "people_count": counting,
+            "latency": {
+                "inference_ms": stats(list(self.infer_ms)),
+                "scan_cycle_ms": {cid: stats(list(d), 1000) for cid, d in self.cycle_s.items()},
+                "sit_confirm_s": SIT_CONFIRM_S, "leave_confirm_s": LEAVE_CONFIRM_S,
+            },
+            "config": {"model": YOLO_MODEL, "imgsz": YOLO_IMGSZ, "conf": YOLO_CONF,
+                       "device": YOLO_DEVICE or "auto", "seat_radius": SEAT_RADIUS},
+        }
 
     def _set_mode(self, cid, mode):
         with self.lock:
             self.cam_mode[cid] = mode
             self.people[cid] = []
+            self.raw_hit[cid] = set()
+            if mode == "offline":
+                self.count_hist[cid].clear()       # mất hình → không đếm (không giữ số cũ)
             for s in self.seats:
                 if s["cam"] == cid:
                     self.state[s["id"]] = self._blank()
@@ -706,6 +1070,7 @@ class SeatMonitor:
                 if sid not in taken_s and j not in taken_p:
                     taken_s.add(sid)
                     taken_p.add(j)
+            self.raw_hit[cid] = set(taken_s)     # dùng cho đánh giá (kết quả tức thời, chưa qua 3s)
 
             for s in seats:
                 st = self.state[s["id"]]
@@ -756,16 +1121,21 @@ class SeatMonitor:
                     "seated_at": seated_at.strftime("%H:%M:%S")
                                  if (seated_at and st["status"] == "seated") else None,
                 })
+            per, total = self._counts()
             cams = {
-                cid: {"mode": mode,
+                cid: {"mode": mode, "count": per[cid],
                       "people": ([[round(v, 4) for v in p] for p in self.people[cid]]
                                  if with_people else [])}
                 for cid, mode in self.cam_mode.items()
             }
+            today = self.peak["day"] == datetime.now().date()
             return {
                 "model": {"name": YOLO_MODEL, "ready": self.model is not None,
                           "error": self.model_error},
                 "cams": cams, "seats": seats,
+                "count": {"total": total,
+                          "peak": self.peak["total"] if today else 0,
+                          "peak_at": self.peak["at"] if today else None},
             }
 
 
@@ -786,7 +1156,7 @@ def login_required(f):
     def decorated(*args, **kwargs):
         if session.get("logged_in"):
             return f(*args, **kwargs)
-        if request.path == "/":
+        if request.path in ("/", "/eval"):
             return redirect(url_for("login_page", next=request.path))
         return jsonify({"status": "error", "message": "Chưa đăng nhập"}), 401
     return decorated
@@ -902,7 +1272,11 @@ header{display:flex;align-items:center;justify-content:space-between;padding:10p
 .seat.unknown{opacity:.55}
 .ovl.edit .seat{pointer-events:auto;cursor:grab;border:1px dashed #f59e0b;font-size:12px;padding:4px 10px 4px 8px}
 .ovl.edit .seat:active{cursor:grabbing}
-.pbox{position:absolute;border:1px solid #38bdf8;border-radius:2px;pointer-events:none}
+.tcount{margin-left:4px;padding:1px 7px;border-radius:9px;background:#0369a1;color:#fff;font-weight:700;font-size:12px}
+.smcount.ppl{background:rgba(3,105,161,.35);border-color:#0ea5e9;color:#e0f2fe;font-weight:600}
+.pbox{position:absolute;border:2px solid #38bdf8;border-radius:2px;pointer-events:none}
+.pbox span{position:absolute;left:-2px;bottom:100%;background:#38bdf8;color:#0c1220;font-size:11px;font-weight:700;line-height:1;padding:2px 5px;border-radius:3px 3px 3px 0;white-space:nowrap}
+.pbox span.in{bottom:auto;top:0;border-radius:0 0 3px 0}
 
 /* SƠ ĐỒ LỚP */
 .seatmap{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
@@ -994,6 +1368,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:15px;heigh
 <header>
   <div class="brand"><div class="brand-icon">📷</div>PTZ Camera</div>
   <div style="display:flex;gap:7px">
+    <button class="hbtn" onclick="location='/eval'">📊 Đánh giá YOLO</button>
     <button class="hbtn" onclick="openGallery()">🖼 Thư viện</button>
     <button class="hbtn" onclick="location='/logout'">⎋ Đăng xuất</button>
   </div>
@@ -1060,6 +1435,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:15px;heigh
       <div class="smhead">
         <h3>Sơ đồ lớp</h3>
         <span class="smcount" id="smCount">–</span>
+        <span class="smcount ppl" id="pplCount" title="Đếm mọi người camera thấy, không cần ngồi đúng ghế">👤 –</span>
         <label><input type="checkbox" id="chkBox" onchange="_showBox=this.checked;pollSeats()"> Hiện khung người (debug)</label>
       </div>
       <div class="smwarn" id="smWarn"></div>
@@ -1106,7 +1482,7 @@ CAMS.forEach(c=>{
   t.onclick=()=>selectCam(c.id);
   t.innerHTML=`<img id="img-${c.id}" src="/api/${c.id}/video_feed" alt="${c.name}">
     <div class="ovl" id="ovl-${c.id}"></div>
-    <div class="tlabel"><span class="dot" id="dot-${c.id}"></span>${c.name}</div>
+    <div class="tlabel"><span class="dot" id="dot-${c.id}"></span>${c.name}<span class="tcount" id="cnt-${c.id}">👤 –</span></div>
     <div class="trec" id="rec-${c.id}">● REC</div>
     <div class="tstats"><span id="fps-${c.id}">–</span><span>·</span><span id="lat-${c.id}">–</span><span>·</span><span id="zm-${c.id}">1.0×</span></div>`;
   $('vgrid').appendChild(t);
@@ -1342,13 +1718,22 @@ function renderSeats(d){
   });
   $('smCount').textContent=seated+' / '+SEATS.length+' đã ngồi';
 
+  // Đếm người (không cần ngồi đúng ghế)
+  CAMS.forEach(c=>{
+    const n=(d.cams[c.id]||{}).count;
+    $('cnt-'+c.id).textContent='👤 '+(n==null?'–':n);
+  });
+  const ct=d.count||{};
+  $('pplCount').textContent = ct.total==null ? '👤 Chưa đếm được'
+    : '👤 '+ct.total+' người trong lớp'+(ct.peak?' · đông nhất '+ct.peak+(ct.peak_at?' lúc '+ct.peak_at.slice(0,5):''):'');
+
   const warns=[];
   if(d.model.error) warns.push('⚠ YOLO chưa chạy được: '+d.model.error);
   else if(!d.model.ready) warns.push('⏳ Đang tải mô hình '+d.model.name+'…');
   CAMS.forEach(c=>{
     const m=d.cams[c.id]&&d.cams[c.id].mode;
     if(m==='offline') warns.push('⚠ '+c.name+' đang mất kết nối — chưa theo dõi được chỗ ngồi.');
-    if(m==='moved') warns.push('⚠ '+c.name+' đã bị xoay — vị trí ghế có thể lệch. Đưa camera về góc cũ (hoặc chỉnh lại vị trí ghế) rồi bấm “Xác nhận vị trí camera”.');
+    if(m==='moved') warns.push('⚠ '+c.name+' đã bị xoay — vị trí ghế có thể lệch. Đưa camera về góc cũ (hoặc chỉnh lại vị trí ghế) rồi bấm “Xác nhận vị trí camera”. (Vẫn đang đếm người bình thường.)');
   });
   const wbox=$('smWarn'); wbox.innerHTML='';
   warns.forEach(t=>{ const w=document.createElement('div'); w.className='warn'; w.textContent=t; wbox.appendChild(w); });
@@ -1362,6 +1747,11 @@ function renderSeats(d){
       const x1=toView(p[0],z), y1=toView(p[1],z), x2=toView(p[2],z), y2=toView(p[3],z);
       const b=document.createElement('div'); b.className='pbox';
       b.style.cssText='left:'+(x1*100)+'%;top:'+(y1*100)+'%;width:'+((x2-x1)*100)+'%;height:'+((y2-y1)*100)+'%';
+      // số độ tin cậy (confidence) của YOLO trên đầu khung; khung sát mép trên thì đặt vào trong
+      const lb=document.createElement('span');
+      lb.textContent='người '+Math.round(p[4]*100)+'%';
+      if(y1<0.06) lb.classList.add('in');
+      b.appendChild(lb);
       host.appendChild(b);
     });
   });
@@ -1636,9 +2026,220 @@ def public_seats():
         "model_error": snap["model"]["error"],
         "cams": {cid: c["mode"] for cid, c in snap["cams"].items()},   # "ok" | "offline" | "moved"
         "seats": snap["seats"],
+        # đếm người (không cần ngồi đúng ghế); None = camera mất kết nối
+        "people_count": {cid: c["count"] for cid, c in snap["cams"].items()},
+        "people_total": snap["count"]["total"],
+        "people_peak": snap["count"]["peak"], "people_peak_at": snap["count"]["peak_at"],
     })
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# ==========================
+# ĐÁNH GIÁ ĐỘ CHÍNH XÁC NHẬN DIỆN NGƯỜI (trang /eval)
+# ==========================
+EVAL_HTML = r"""<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Đánh giá YOLO</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0d0f14;color:#e2e8f0;font-family:system-ui,sans-serif;padding:16px;max-width:1200px;margin:0 auto}
+h1{font-size:18px;margin-bottom:4px} .sub{color:#64748b;font-size:13px;margin-bottom:14px;line-height:1.5}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+button,select,input{background:#1e2433;border:1px solid #252c3d;color:#e2e8f0;border-radius:7px;padding:8px 12px;font-size:13px}
+button{cursor:pointer} button:hover{background:#2a3045} button.pri{background:#2563eb;border-color:#3b82f6}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+@media(max-width:800px){.wrap{grid-template-columns:1fr}}
+img{width:100%;border-radius:8px;border:1px solid #252c3d;background:#000;display:block}
+.card{background:#161a24;border:1px solid #252c3d;border-radius:10px;padding:12px}
+.seats label{display:flex;gap:8px;align-items:center;padding:5px 0;font-size:13px;cursor:pointer}
+.seats input{width:16px;height:16px}
+.res{font-size:13px;margin-top:10px;line-height:1.6}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+td,th{border-bottom:1px solid #252c3d;padding:6px 8px;text-align:left} th{color:#64748b;font-weight:500}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.ok{color:#4ade80}.bad{color:#f87171}.mut{color:#64748b}
+h2{font-size:15px;margin:18px 0 6px}
+</style></head><body>
+<h1>📊 Đánh giá độ chính xác nhận diện người</h1>
+<p class="sub">1) Chọn camera, bấm <b>Chụp khung</b>. 2) Nhìn ảnh, tích các ghế THỰC TẾ có người và đếm tổng số người thật trong ảnh.
+3) Bấm <b>Ghi nhận</b>, hệ thống so với YOLO trên đúng khung đó. Khung YOLO bị ẩn khi bạn chấm để không bị ảnh hưởng. Nên chấm ≥ 50 lần ở nhiều tình huống (đủ/vắng người, sáng/tối, người đứng che nhau).</p>
+<div class="bar">
+  <select id="cam"></select>
+  <button class="pri" onclick="freeze()">📸 Chụp khung</button>
+  <label class="mut" style="font-size:13px"><input type="checkbox" id="showBox" onchange="loadImg()"> Hiện khung YOLO</label>
+  <a href="/" style="margin-left:auto"><button>← Về trang camera</button></a>
+</div>
+<div class="wrap">
+  <div><img id="img" alt="Chưa chụp khung"></div>
+  <div class="card">
+    <div class="mut" style="font-size:12px;margin-bottom:6px">Ghế THỰC TẾ có người</div>
+    <div class="seats" id="seats"><span class="mut">Bấm “Chụp khung” trước.</span></div>
+    <div style="margin:10px 0 6px;font-size:13px">Tổng số người thật trong ảnh</div>
+    <input type="number" id="ppl" min="0" value="0" style="width:100%">
+    <button class="pri" style="width:100%;margin-top:10px" onclick="submitTruth()">✔ Ghi nhận</button>
+    <div class="res" id="res"></div>
+  </div>
+</div>
+<h2>Kết quả tổng hợp <button onclick="loadReport()" style="padding:4px 10px;font-size:12px">↻</button></h2>
+<div id="report" class="card"><span class="mut">Đang tải…</span></div>
+<script>
+const CAMS = __CAMS__;
+const $ = id => document.getElementById(id);
+let FZ = null;
+CAMS.forEach(c => $('cam').add(new Option(c.name, c.id)));
+const pct = v => v == null ? '–' : (v * 100).toFixed(1) + '%';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function loadImg(){
+  if (!FZ) return;
+  $('img').src = `/api/${FZ.cid}/eval/frame.jpg?boxes=${$('showBox').checked ? 1 : 0}&t=${Date.now()}`;
+}
+async function freeze(){
+  const r = await fetch(`/api/${$('cam').value}/eval/freeze`, {method:'POST'});
+  const d = await r.json();
+  if (!r.ok) { $('res').innerHTML = `<span class="bad">${esc(d.message)}</span>`; return; }
+  FZ = d; $('showBox').checked = false; $('res').innerHTML = ''; $('ppl').value = 0;
+  $('seats').innerHTML = d.seats.map(s =>
+    `<label><input type="checkbox" value="${esc(s.id)}"> <b>${s.num}.</b> ${esc(s.name)}</label>`).join('');
+  loadImg();
+}
+async function submitTruth(){
+  if (!FZ) return;
+  const occupied = [...document.querySelectorAll('#seats input:checked')].map(i => i.value);
+  const r = await fetch(`/api/${FZ.cid}/eval/truth`, {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({freeze_id: FZ.id, occupied, people: parseInt($('ppl').value || '0', 10)})});
+  const d = await r.json();
+  if (!r.ok) { $('res').innerHTML = `<span class="bad">${esc(d.message)}</span>`; return; }
+  const diff = d.people_yolo - d.people_true;
+  $('res').innerHTML = `Người thật: <b>${d.people_true}</b> · YOLO thấy: <b>${d.people_yolo}</b> `
+    + (diff === 0 ? '<span class="ok">✔ khớp</span>' : `<span class="bad">(${diff > 0 ? '+' : ''}${diff})</span>`)
+    + '<br>' + (d.wrong.length ? d.wrong.map(w => `<span class="bad">Ghế ${w.num} ${esc(w.name)}: ${w.kind}</span>`).join('<br>')
+                               : '<span class="ok">✔ Tất cả ghế đúng</span>');
+  $('showBox').checked = true; loadImg();      // chấm xong mới cho xem YOLO
+  FZ = null; loadReport();
+}
+function prfRow(name, m){
+  return `<tr><td>${name}</td><td class="num">${m.n}</td><td class="num">${m.tp}</td><td class="num">${m.fp}</td>
+    <td class="num">${m.fn}</td><td class="num">${pct(m.precision)}</td><td class="num">${pct(m.recall)}</td>
+    <td class="num"><b>${pct(m.f1)}</b></td><td class="num">${pct(m.accuracy)}</td></tr>`;
+}
+function latRow(name, s){
+  return s ? `<tr><td>${name}</td><td class="num">${s.n}</td><td class="num">${s.mean}</td><td class="num">${s.p50}</td>
+    <td class="num">${s.p95}</td><td class="num">${s.max}</td></tr>` : `<tr><td>${name}</td><td colspan="5" class="mut">chưa có</td></tr>`;
+}
+async function loadReport(){
+  const d = await (await fetch('/api/eval/report')).json();
+  const c = d.people_count, L = d.latency;
+  let h = `<div class="mut" style="font-size:12px">Model ${esc(d.config.model)} · imgsz ${d.config.imgsz} · conf ${d.config.conf} · device ${esc(d.config.device)}</div>
+  <table><tr><th>Theo ghế</th><th class="num">Số mẫu</th><th class="num">TP</th><th class="num">FP</th><th class="num">FN</th>
+  <th class="num">Precision</th><th class="num">Recall</th><th class="num">F1</th><th class="num">Accuracy</th></tr>
+  ${prfRow('YOLO tức thời (mọi camera)', d.seat_instant)}
+  ${Object.entries(d.seat_instant_per_cam).map(([k, m]) => prfRow('&nbsp;&nbsp;↳ ' + esc(k), m)).join('')}
+  ${prfRow('Sau xác nhận 3s', d.seat_confirmed)}</table>
+  <table><tr><th>Đếm người (cả khung)</th><th class="num">Số lần</th><th class="num">Thật</th><th class="num">YOLO</th>
+  <th class="num">Precision*</th><th class="num">Recall*</th><th class="num">F1*</th><th class="num">MAE</th><th class="num">Đếm đúng</th></tr>
+  <tr><td>Tổng</td><td class="num">${c.snapshots}</td><td class="num">${c.people_true}</td><td class="num">${c.people_yolo}</td>
+  <td class="num">${pct(c.precision)}</td><td class="num">${pct(c.recall)}</td><td class="num"><b>${pct(c.f1)}</b></td>
+  <td class="num">${c.mae ?? '–'}</td><td class="num">${pct(c.exact_match)}</td></tr></table>
+  <div class="mut" style="font-size:11px;margin-top:4px">* ước lượng theo số lượng, không xét vị trí. Chấm chính xác theo khung người ở bảng dưới.</div>
+  <div id="boxRep"></div>
+  <table><tr><th>Độ trễ (ms)</th><th class="num">Số mẫu</th><th class="num">TB</th><th class="num">p50</th><th class="num">p95</th><th class="num">Max</th></tr>
+  ${latRow('Suy luận YOLO / khung', L.inference_ms)}
+  ${Object.entries(L.scan_cycle_ms).map(([k, s]) => latRow('Chu kỳ quét ' + esc(k), s)).join('')}</table>
+  <div class="mut" style="font-size:11px;margin-top:4px">Cộng thêm thời gian xác nhận cố ý: ngồi ${L.sit_confirm_s}s, rời ${L.leave_confirm_s}s.</div>`;
+  $('report').innerHTML = h;
+  loadBoxes();
+}
+async function loadBoxes(){
+  const d = await (await fetch('/api/eval/boxes?iou=0.5')).json();
+  const box = $('boxRep');
+  if (!d.ready) {
+    box.innerHTML = `<div class="mut" style="font-size:12px;margin-top:12px">Theo khung người (IoU): chưa có nhãn. Vẽ khung người thật cho ảnh trong
+      <code>eval/samples/images</code> bằng CVAT/labelImg, xuất định dạng YOLO vào <code>eval/samples/labels</code> rồi bấm ↻.</div>`;
+    return;
+  }
+  const best = d.sweep.reduce((a, b) => b.f1 > a.f1 ? b : a, d.sweep[0]);
+  box.innerHTML = `<table><tr><th>Theo khung người (IoU ≥ ${d.iou})</th><th class="num">Ảnh</th><th class="num">Thật</th><th class="num">YOLO</th>
+    <th class="num">TP</th><th class="num">FP</th><th class="num">FN</th><th class="num">Precision</th><th class="num">Recall</th>
+    <th class="num">F1</th><th class="num">AP50</th></tr>
+    <tr><td>Tổng</td><td class="num">${d.images}</td><td class="num">${d.gt}</td><td class="num">${d.pred}</td><td class="num">${d.tp}</td>
+    <td class="num">${d.fp}</td><td class="num">${d.fn}</td><td class="num">${pct(d.precision)}</td><td class="num">${pct(d.recall)}</td>
+    <td class="num"><b>${pct(d.f1)}</b></td><td class="num">${pct(d.ap)}</td></tr></table>
+    <table><tr><th>Ngưỡng conf</th>${d.sweep.map(s => `<th class="num">${s.conf.toFixed(2)}</th>`).join('')}</tr>
+    <tr><td>Precision</td>${d.sweep.map(s => `<td class="num">${pct(s.precision)}</td>`).join('')}</tr>
+    <tr><td>Recall</td>${d.sweep.map(s => `<td class="num">${pct(s.recall)}</td>`).join('')}</tr>
+    <tr><td>F1</td>${d.sweep.map(s => `<td class="num"${s === best ? ' style="color:#4ade80;font-weight:600"' : ''}>${pct(s.f1)}</td>`).join('')}</tr></table>
+    <div class="mut" style="font-size:11px;margin-top:4px">F1 cao nhất ở conf ${best.conf.toFixed(2)} (xanh). AP chỉ tính trên các khung có conf ≥ YOLO_CONF lúc chạy.</div>`;
+}
+loadReport();
+</script></body></html>"""
+
+
+@app.route("/eval")
+@login_required
+def eval_page():
+    cams = json.dumps([{"id": c.id, "name": c.name} for c in CAMERAS.values()])
+    return EVAL_HTML.replace("__CAMS__", cams)
+
+
+@app.route("/api/<cid>/eval/freeze", methods=["POST"])
+@login_required
+def eval_freeze(cid):
+    get_cam(cid)
+    if SEAT_MON.model is None:
+        return jsonify({"status": "error", "message": "YOLO chưa sẵn sàng"}), 503
+    fz = SEAT_MON.freeze(cid)
+    if fz is None:
+        return jsonify({"status": "error",
+                        "message": "Camera chưa theo dõi được (mất kết nối hoặc đã bị xoay)"}), 503
+    return jsonify({"id": fz["id"], "cid": cid,
+                    "seats": [{"id": s["id"], "num": s["num"], "name": s["name"]} for s in fz["seats"]]})
+
+
+@app.route("/api/<cid>/eval/frame.jpg")
+@login_required
+def eval_frame(cid):
+    get_cam(cid)
+    img = SEAT_MON.draw_frozen(cid, request.args.get("boxes") == "1")
+    if img is None:
+        abort(404)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    resp = Response(buf.tobytes(), mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/<cid>/eval/truth", methods=["POST"])
+@login_required
+def eval_truth(cid):
+    get_cam(cid)
+    data = request.get_json(silent=True) or {}
+    try:
+        people = max(0, int(data.get("people", 0)))
+        out = SEAT_MON.record_truth(cid, str(data.get("freeze_id", "")),
+                                    data.get("occupied", []), people)
+    except (TypeError, ValueError) as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    return jsonify(out)
+
+
+@app.route("/api/eval/boxes")
+@login_required
+def eval_boxes_api():
+    try:
+        thr = min(max(float(request.args.get("iou", 0.5)), 0.05), 0.95)
+    except ValueError:
+        thr = 0.5
+    r = evaluate_boxes(thr)
+    return jsonify({"ready": False} if r is None else dict(r, ready=True))
+
+
+@app.route("/api/eval/report")
+@login_required
+def eval_report():
+    return jsonify(SEAT_MON.eval_report())
 
 
 # ==========================
